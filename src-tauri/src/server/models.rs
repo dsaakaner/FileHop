@@ -36,6 +36,38 @@ pub struct DeviceInfo {
 pub struct AppSettings {
     pub theme: String,
     pub manual_ip: String,
+    #[serde(default)]
+    pub clipboard_sync_enabled: bool,
+    #[serde(default)]
+    pub clipboard_warning_ack: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ClipboardItem {
+    pub id: String,
+    pub text: String,
+    pub source: String,
+    pub created_at: u64,
+    pub size_bytes: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ClipboardPushRequest {
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ClipboardPullResponse {
+    pub items: Vec<ClipboardItem>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ClipboardPcIncomingRequest {
+    pub id: String,
+    pub sender_ip: String,
+    pub sender_name: Option<String>,
+    pub size_bytes: usize,
+    pub preview: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

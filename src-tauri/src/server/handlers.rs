@@ -1,7 +1,9 @@
 use crate::server::{
     filename::{content_disposition_attachment, sanitize_filename_component},
     models::*,
-    state::{AppState, MAX_PC_UPLOAD_SIZE, PC_UPLOAD_CONFIRM_TIMEOUT_SECS},
+    state::{
+        AppState, CLIPBOARD_MAX_TEXT_BYTES, MAX_PC_UPLOAD_SIZE, PC_UPLOAD_CONFIRM_TIMEOUT_SECS,
+    },
 };
 use axum::{
     Json,
@@ -292,129 +294,423 @@ pub async fn handle_pc_upload(
 }
 
 pub async fn serve_mobile_page() -> Response {
-    let html = r##"
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
-        <meta http-equiv="Pragma" content="no-cache">
-        <meta http-equiv="Expires" content="0">
-        <title>FileHop Web</title>
-        <style>
-            body { font-family: system-ui, sans-serif; text-align: center; padding: 20px; background: #f4f4f5; color: #333; }
-            h1 { color: #2563eb; }
-            input[type="text"] { padding: 12px; font-size: 1.5rem; width: 80%; max-width: 250px; margin: 15px 0; text-align: center; letter-spacing: 0.3rem; border: 2px solid #ddd; border-radius: 8px; }
-            input[type="file"] { margin: 15px 0; padding: 10px; background: white; border-radius: 8px; width: 90%; }
-            button { padding: 14px 28px; font-size: 1.1rem; background: #2563eb; color: white; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; width: 80%; max-width: 250px; }
-            button:disabled { background: #9ca3af; cursor: not-allowed; }
-            #status { margin-top: 20px; font-weight: bold; min-height: 24px; }
-            .progress-track { display: none; width: 80%; max-width: 250px; height: 8px; margin: 15px auto 0; background: #e4e4e7; border-radius: 4px; overflow: hidden; }
-            .progress-fill { width: 0; height: 100%; background: #2563eb; border-radius: 4px; transition: width 0.2s ease; }
-            .progress-track.indeterminate .progress-fill { width: 40% !important; animation: progress-slide 1s ease-in-out infinite; }
-            @keyframes progress-slide { 0% { margin-left: -40%; } 100% { margin-left: 100%; } }
-            .success { color: #16a34a; } .error { color: #dc2626; }
-            .warning { background: #fff3cd; color: #856404; padding: 10px; border-radius: 8px; font-size: 0.85rem; margin-bottom: 15px; border: 1px solid #ffeeba; }
-        </style>
-    </head>
-    <body>
+    let html = r##"<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
+    <title>FileHop Web</title>
+    <style>
+        *, *::before, *::after { box-sizing: border-box; }
+        html, body { margin: 0; padding: 0; width: 100%; max-width: 100%; overflow-x: hidden; }
+        body { font-family: system-ui, -apple-system, sans-serif; background: #f4f4f5; color: #1f2937; padding: 20px; }
+        .page { width: 100%; max-width: 560px; margin: 0 auto; }
+        h1 { color: #2563eb; margin: 0 0 12px; font-size: 1.8rem; }
+        p { margin: 0 0 8px; }
+        .warning { background: #fff3cd; color: #7c5a00; padding: 10px 12px; border-radius: 8px; font-size: 0.85rem; margin-bottom: 14px; border: 1px solid #ffeeba; overflow-wrap: anywhere; }
+        label { display: block; font-weight: 600; margin: 12px 0 6px; }
+        input[type="text"] { width: 100%; max-width: 280px; padding: 12px; font-size: 1.4rem; text-align: center; letter-spacing: 0.25rem; border: 2px solid #d4d4d8; border-radius: 8px; background: #fff; }
+        input[type="file"] { width: 100%; margin: 8px 0 12px; padding: 10px; background: #fff; border-radius: 8px; border: 1px solid #d4d4d8; }
+        .actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
+        button { padding: 12px 18px; font-size: 1rem; border: none; border-radius: 8px; cursor: pointer; font-weight: 600; }
+        button:disabled { opacity: 0.55; cursor: not-allowed; }
+        .btn-primary { background: #2563eb; color: #fff; flex: 1 1 180px; }
+        .btn-secondary { background: #e4e4e7; color: #1f2937; flex: 1 1 140px; }
+        .hidden { display: none !important; }
+        #status { margin-top: 12px; font-weight: 600; min-height: 24px; overflow-wrap: anywhere; }
+        .progress-track { display: none; width: 100%; height: 8px; margin: 12px 0 0; background: #e4e4e7; border-radius: 4px; overflow: hidden; }
+        .progress-fill { width: 0; height: 100%; background: #2563eb; border-radius: 4px; transition: width 0.2s ease; }
+        .progress-track.indeterminate .progress-fill { width: 40% !important; animation: progress-slide 1s ease-in-out infinite; }
+        @keyframes progress-slide { 0% { margin-left: -40%; } 100% { margin-left: 100%; } }
+        .success { color: #16a34a; }
+        .error { color: #dc2626; }
+        .info { color: #2563eb; }
+        .file-list { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+        .file-item { background: #fff; border: 1px solid #e4e4e7; border-radius: 8px; padding: 10px 12px; text-align: left; }
+        .file-name { font-weight: 600; font-size: 0.95rem; overflow-wrap: anywhere; word-break: break-word; }
+        .file-meta { font-size: 0.8rem; color: #52525b; margin-top: 2px; overflow-wrap: anywhere; }
+        .file-state { font-size: 0.82rem; margin-top: 4px; font-weight: 600; }
+        .state-pending { color: #52525b; }
+        .state-sending { color: #2563eb; }
+        .state-sent { color: #16a34a; }
+        .state-error { color: #dc2626; }
+        .state-cancelled { color: #b45309; }
+        .overall { margin-top: 14px; padding: 10px 12px; background: #fff; border: 1px solid #e4e4e7; border-radius: 8px; font-size: 0.9rem; overflow-wrap: anywhere; }
+    </style>
+</head>
+<body>
+    <div class="page">
         <h1>FileHop Web</h1>
-        <div class="warning">
-            Внимание: передача идет по локальной сети (HTTP). Данные и код доступа могут быть видны в сети.
+        <div class="warning">????????: ???????? ???? ?? ????????? ???? (HTTP). ?????? ????? ???? ????? ? ????. ??????????? ?????? ? ?????????? ????????? ????.</div>
+        <label for="code">??? ???????</label>
+        <input type="text" maxlength="6" placeholder="000000" inputmode="numeric" id="code" autocomplete="one-time-code" />
+        <label for="file">????? ??? ????????</label>
+        <input type="file" id="file" multiple onchange="onFilesSelected()" />
+        <div id="sizeWarning" class="warning hidden"></div>
+        <div class="actions">
+            <button id="sendBtn" class="btn-primary" onclick="startUpload()">????????? ?? ??</button>
+            <button id="cancelBtn" class="btn-secondary hidden" onclick="cancelUpload()">????????</button>
         </div>
-        <p>Код с компьютера:</p>
-        <input type="text" maxlength="6" placeholder="000000" inputmode="numeric" id="code" />
-        <br><p>Выберите файл:</p>
-        <input type="file" id="file" onchange="checkFileSize()" /><br>
-        <div id="sizeWarning" class="warning" style="display:none"></div>
-        <button id="sendBtn" onclick="sendFile()">Отправить на ПК</button>
         <div id="progressTrack" class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
         <div id="status"></div>
-        <script>
-            const MAX_UPLOAD_BYTES = __MAX_UPLOAD_BYTES__;
-            const urlParams = new URLSearchParams(window.location.search);
-            if (urlParams.get('code')) document.getElementById('code').value = urlParams.get('code');
+        <div id="overall" class="overall hidden"></div>
+        <div id="fileList" class="file-list"></div>
+        <hr style="margin:20px 0;border:none;border-top:1px solid #e4e4e7;">
+        <h2 style="font-size:1.2rem;margin:0 0 8px;">????? ?????? (?????? ??? ????????? ?? ??)</h2>
+        <div class="warning">????? ?????????? ?? ????????? ???? ??? ??????????. ???????? ? ????????? ??????????? ?????? ?? ??????? ??????. ?????????????? ?????? ?????? ?? ???? ???????? ?? ????????????.</div>
+        <label for="clipText">????? ??? ???????? ?? ??</label>
+        <textarea id="clipText" rows="4" style="width:100%;max-width:100%;padding:10px;border:1px solid #d4d4d8;border-radius:8px;font:inherit;"></textarea>
+        <div class="actions">
+            <button id="clipSendBtn" class="btn-primary" onclick="sendClipboard()">????????? ????? ?? ??</button>
+            <button id="clipPullBtn" class="btn-secondary" onclick="pullClipboard()">???????? ????? ? ??</button>
+        </div>
+        <div id="clipStatus" style="margin-top:8px;font-size:0.9rem;overflow-wrap:anywhere;"></div>
+        <div id="clipList" class="file-list"></div>
+    </div>
+    <script>
+        const MAX_UPLOAD_BYTES = __MAX_UPLOAD_BYTES__;
+        const urlParams = new URLSearchParams(window.location.search);
+        if (urlParams.get('code')) document.getElementById('code').value = urlParams.get('code');
 
-            function setStatus(text, kind) {
-                const statusDiv = document.getElementById('status');
-                statusDiv.textContent = text || '';
-                statusDiv.className = kind || '';
+        let queue = [];
+        let currentIndex = -1;
+        let activeXhr = null;
+        let cancelRequested = false;
+        let sending = false;
+        let activeCompleted = false;
+
+        function setStatus(text, kind) {
+            const el = document.getElementById('status');
+            el.textContent = text || '';
+            el.className = kind || '';
+        }
+
+        function fmtSize(bytes) {
+            if (bytes < 1024) return bytes + ' ?';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' ??';
+            if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(2) + ' ??';
+            return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' ??';
+        }
+
+        function stateLabel(state) {
+            if (state === 'pending') return '????????';
+            if (state === 'sending') return '????????';
+            if (state === 'sent') return '??????????';
+            if (state === 'error') return '??????';
+            if (state === 'cancelled') return '????????';
+            return state;
+        }
+
+        function renderList() {
+            const list = document.getElementById('fileList');
+            list.innerHTML = '';
+            for (let i = 0; i < queue.length; i++) {
+                const item = queue[i];
+                const row = document.createElement('div');
+                row.className = 'file-item';
+                const name = document.createElement('div');
+                name.className = 'file-name';
+                name.textContent = item.file.name;
+                const meta = document.createElement('div');
+                meta.className = 'file-meta';
+                meta.textContent = fmtSize(item.file.size);
+                const st = document.createElement('div');
+                st.className = 'file-state state-' + item.state;
+                st.textContent = stateLabel(item.state) + (item.message ? ': ' + item.message : '');
+                row.appendChild(name);
+                row.appendChild(meta);
+                row.appendChild(st);
+                list.appendChild(row);
             }
+        }
 
-            function checkFileSize() {
-                const file = document.getElementById('file').files[0];
-                const warn = document.getElementById('sizeWarning');
-                if (file && file.size > MAX_UPLOAD_BYTES) {
-                    warn.textContent = 'Файл больше ' + Math.round(MAX_UPLOAD_BYTES / 1048576) + ' МБ. Передача может завершиться ошибкой.';
-                    warn.style.display = 'block';
-                } else {
-                    warn.style.display = 'none';
+        function renderOverall() {
+            const el = document.getElementById('overall');
+            if (queue.length === 0) { el.classList.add('hidden'); el.textContent = ''; return; }
+            const sent = queue.filter(i => i.state === 'sent').length;
+            const errors = queue.filter(i => i.state === 'error').length;
+            const cancelled = queue.filter(i => i.state === 'cancelled').length;
+            const total = queue.length;
+            let text = '?????: ' + sent + ' ?? ' + total + ' ??????????';
+            if (errors) text += ', ??????: ' + errors;
+            if (cancelled) text += ', ????????: ' + cancelled;
+            el.textContent = text;
+            el.classList.remove('hidden');
+        }
+
+        function setSendingUi(active) {
+            sending = active;
+            document.getElementById('sendBtn').disabled = active;
+            document.getElementById('file').disabled = active;
+            document.getElementById('code').disabled = active;
+            document.getElementById('cancelBtn').classList.toggle('hidden', !active);
+            document.getElementById('progressTrack').style.display = active ? 'block' : 'none';
+            if (!active) {
+                document.getElementById('progressFill').style.width = '0%';
+                document.getElementById('progressTrack').classList.remove('indeterminate');
+            }
+        }
+
+        function onFilesSelected() {
+            if (sending) return;
+            const files = Array.from(document.getElementById('file').files || []);
+            queue = files.map(f => ({ file: f, state: 'pending', message: '' }));
+            currentIndex = -1;
+            cancelRequested = false;
+            setStatus('', '');
+            renderList();
+            renderOverall();
+            const warn = document.getElementById('sizeWarning');
+            const tooBig = files.filter(f => f.size > MAX_UPLOAD_BYTES);
+            if (tooBig.length > 0) {
+                warn.textContent = '????? ?????? ' + Math.round(MAX_UPLOAD_BYTES / 1048576) + ' ?? ????? ????????? ????????: ' + tooBig.map(f => f.name).join(', ');
+                warn.classList.remove('hidden');
+            } else {
+                warn.classList.add('hidden');
+            }
+        }
+
+        function cancelUpload() {
+            if (!sending) return;
+            cancelRequested = true;
+            setStatus('??????...', 'info');
+            if (activeXhr && !activeCompleted) {
+                try { activeXhr.abort(); } catch (_) {}
+            }
+        }
+
+        function finishBatch() {
+            setSendingUi(false);
+            activeXhr = null;
+            currentIndex = -1;
+            renderList();
+            renderOverall();
+            const sent = queue.filter(i => i.state === 'sent').length;
+            const errors = queue.filter(i => i.state === 'error');
+            const cancelled = queue.filter(i => i.state === 'cancelled').length;
+            const total = queue.length;
+            if (cancelRequested) {
+                setStatus('???????? ?????????????. ?????????? ' + sent + ' ?? ' + total + '.', 'info');
+                return;
+            }
+            if (errors.length === 0) {
+                setStatus(total === 1 ? '???? ???????.' : '??? ????? ?????????? (' + sent + ' ?? ' + total + ').', 'success');
+                document.getElementById('file').value = '';
+            } else if (sent > 0) {
+                setStatus('?????????? ' + sent + ' ?? ' + total + '. ??????: ' + errors.length + '.', 'error');
+            } else {
+                setStatus('?? ??????? ????????? ?????. ??????: ' + errors.length + '.', 'error');
+            }
+        }
+
+        function sendNext(code) {
+            if (cancelRequested) {
+                for (let i = 0; i < queue.length; i++) {
+                    if (queue[i].state === 'pending' || queue[i].state === 'sending') {
+                        queue[i].state = 'cancelled';
+                        queue[i].message = '';
+                    }
                 }
+                finishBatch();
+                return;
             }
+            let next = -1;
+            for (let i = 0; i < queue.length; i++) {
+                if (queue[i].state === 'pending') { next = i; break; }
+            }
+            if (next === -1) { finishBatch(); return; }
 
-            function sendFile() {
-                const code = document.getElementById('code').value;
-                const fileInput = document.getElementById('file');
-                const btn = document.getElementById('sendBtn');
-                const track = document.getElementById('progressTrack');
-                const fill = document.getElementById('progressFill');
-                if (!code || code.length !== 6) { setStatus('Введите 6-значный код!', 'error'); return; }
-                if (fileInput.files.length === 0) { setStatus('Выберите файл!', 'error'); return; }
-                btn.disabled = true;
-                setStatus('Отправка... 0%', '');
-                fill.style.width = '0%';
-                track.classList.remove('indeterminate');
-                track.style.display = 'block';
+            currentIndex = next;
+            const item = queue[next];
+            item.state = 'sending';
+            item.message = '';
+            activeCompleted = false;
+            renderList();
+            renderOverall();
+            setStatus('???????? ????? ' + (next + 1) + ' ?? ' + queue.length + ': ' + item.file.name, 'info');
+            document.getElementById('progressFill').style.width = '0%';
+            document.getElementById('progressTrack').classList.remove('indeterminate');
 
-                const formData = new FormData();
-                formData.append('code', code);
-                formData.append('file', fileInput.files[0]);
-                const xhr = new XMLHttpRequest();
-                xhr.open('POST', '/upload');
-                xhr.setRequestHeader('X-Access-Code', code);
-                xhr.upload.onprogress = function (event) {
-                    if (event.lengthComputable && event.total > 0) {
-                        const percent = Math.min(100, Math.floor(event.loaded * 100 / event.total));
-                        fill.style.width = percent + '%';
-                        setStatus('Отправка... ' + percent + '%', '');
-                    } else {
-                        track.classList.add('indeterminate');
-                        setStatus('Отправка...', '');
+            const formData = new FormData();
+            formData.append('code', code);
+            formData.append('file', item.file);
+            const xhr = new XMLHttpRequest();
+            activeXhr = xhr;
+            xhr.open('POST', '/upload');
+            xhr.setRequestHeader('X-Access-Code', code);
+            xhr.upload.onprogress = function (event) {
+                if (event.lengthComputable && event.total > 0) {
+                    const percent = Math.min(100, Math.floor(event.loaded * 100 / event.total));
+                    document.getElementById('progressFill').style.width = percent + '%';
+                    setStatus('???????? ????? ' + (next + 1) + ' ?? ' + queue.length + ': ' + item.file.name + ' (' + percent + '%)', 'info');
+                } else {
+                    document.getElementById('progressTrack').classList.add('indeterminate');
+                }
+            };
+            xhr.onload = function () {
+                activeCompleted = true;
+                const ok = xhr.status >= 200 && xhr.status < 300;
+                if (ok) {
+                    item.state = 'sent';
+                    item.message = '';
+                } else {
+                    item.state = 'error';
+                    item.message = xhr.responseText || ('HTTP ' + xhr.status);
+                }
+                renderList();
+                renderOverall();
+                sendNext(code);
+            };
+            xhr.onerror = function () {
+                if (activeCompleted) return;
+                item.state = 'error';
+                item.message = '?????? ????';
+                renderList();
+                renderOverall();
+                sendNext(code);
+            };
+            xhr.onabort = function () {
+                if (activeCompleted) {
+                    sendNext(code);
+                    return;
+                }
+                item.state = 'cancelled';
+                item.message = '???????? ?????????????';
+                for (let i = 0; i < queue.length; i++) {
+                    if (queue[i].state === 'pending') {
+                        queue[i].state = 'cancelled';
+                        queue[i].message = '';
+                    }
+                }
+                cancelRequested = true;
+                renderList();
+                renderOverall();
+                finishBatch();
+            };
+            xhr.send(formData);
+        }
+
+        function startUpload() {
+            if (sending) return;
+            const code = document.getElementById('code').value.trim();
+            const files = Array.from(document.getElementById('file').files || []);
+            if (!/^\d{6}$/.test(code)) { setStatus('??????? 6-??????? ??? ???????.', 'error'); return; }
+            if (files.length === 0) { setStatus('???????? ???? ?? ???? ????.', 'error'); return; }
+            if (queue.length !== files.length) onFilesSelected();
+            for (let i = 0; i < queue.length; i++) { queue[i].state = 'pending'; queue[i].message = ''; }
+            cancelRequested = false;
+            activeCompleted = false;
+            setSendingUi(true);
+            renderList();
+            renderOverall();
+            sendNext(code);
+        }
+
+        function setClipStatus(text, kind) {
+            const el = document.getElementById('clipStatus');
+            el.textContent = text || '';
+            el.className = kind || '';
+            el.style.color = kind === 'error' ? '#dc2626' : (kind === 'success' ? '#16a34a' : '#2563eb');
+        }
+        function getCode() {
+            const code = document.getElementById('code').value.trim();
+            if (!/^\d{6}$/.test(code)) { setClipStatus('??????? 6-??????? ??? ???????.', 'error'); return null; }
+            return code;
+        }
+        async function sendClipboard() {
+            const code = getCode();
+            if (!code) return;
+            const text = document.getElementById('clipText').value;
+            if (!text) { setClipStatus('??????? ?????.', 'error'); return; }
+            setClipStatus('???????? ??????...', 'info');
+            try {
+                const resp = await fetch('/clipboard/push', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-Access-Code': code },
+                    body: JSON.stringify({ text })
+                });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok) { setClipStatus(data && data.message ? String(data.message) : ('??????: ' + resp.status), 'error'); return; }
+                if (data.duplicate) setClipStatus('????? ??? ???? ? ???????.', 'info');
+                else setClipStatus('????? ????????? ?? ??.', 'success');
+                document.getElementById('clipText').value = '';
+            } catch (_) {
+                setClipStatus('?????? ???? ??? ???????? ??????.', 'error');
+            }
+        }
+        function renderClipItems(items) {
+            const list = document.getElementById('clipList');
+            list.innerHTML = '';
+            for (const item of items || []) {
+                const row = document.createElement('div');
+                row.className = 'file-item';
+                const meta = document.createElement('div');
+                meta.className = 'file-meta';
+                meta.textContent = (item.source || 'unknown') + ' ? ' + fmtSize(item.size_bytes || 0);
+                const pre = document.createElement('textarea');
+                pre.readOnly = true;
+                pre.rows = Math.min(6, Math.max(2, String(item.text || '').split('\n').length));
+                pre.style.width = '100%';
+                pre.style.marginTop = '6px';
+                pre.style.padding = '8px';
+                pre.style.border = '1px solid #e4e4e7';
+                pre.style.borderRadius = '6px';
+                pre.style.font = 'inherit';
+                pre.value = item.text || '';
+                const btn = document.createElement('button');
+                btn.className = 'btn-secondary';
+                btn.style.marginTop = '8px';
+                btn.textContent = '??????????';
+                btn.onclick = async () => {
+                    try {
+                        if (navigator.clipboard && window.isSecureContext) {
+                            await navigator.clipboard.writeText(pre.value);
+                        } else {
+                            pre.focus(); pre.select(); document.execCommand('copy');
+                        }
+                        setClipStatus('????? ??????????.', 'success');
+                    } catch (_) {
+                        setClipStatus('?? ??????? ???????????. ???????? ????? ???????.', 'error');
                     }
                 };
-                xhr.onload = function () {
-                    track.style.display = 'none';
-                    btn.disabled = false;
-                    const ok = xhr.status >= 200 && xhr.status < 300;
-                    const text = xhr.responseText || (ok ? 'Файл получен' : 'Ошибка сервера');
-                    if (ok) {
-                        setStatus(text, 'success');
-                        fileInput.value = '';
-                        document.getElementById('sizeWarning').style.display = 'none';
-                    } else {
-                        setStatus('Ошибка: ' + text, 'error');
-                    }
-                };
-                xhr.onerror = function () {
-                    track.style.display = 'none';
-                    btn.disabled = false;
-                    setStatus('Ошибка сети при отправке файла', 'error');
-                };
-                xhr.onabort = function () {
-                    track.style.display = 'none';
-                    btn.disabled = false;
-                    setStatus('Отправка отменена', 'error');
-                };
-                xhr.send(formData);
+                row.appendChild(meta);
+                row.appendChild(pre);
+                row.appendChild(btn);
+                list.appendChild(row);
             }
-        </script>
-    </body>
-    </html>
-    "##.replace("__MAX_UPLOAD_BYTES__", &(MAX_UPLOAD_SIZE as u64).to_string());
+        }
+        async function pullClipboard() {
+            const code = getCode();
+            if (!code) return;
+            setClipStatus('???????? ?????...', 'info');
+            try {
+                const resp = await fetch('/clipboard/pull', { headers: { 'X-Access-Code': code } });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok) { setClipStatus('??????: ' + resp.status, 'error'); return; }
+                const items = Array.isArray(data.items) ? data.items : [];
+                renderClipItems(items);
+                setClipStatus(items.length ? ('???????? ?????????: ' + items.length) : '??? ????????? ?????????.', items.length ? 'success' : 'info');
+            } catch (_) {
+                setClipStatus('?????? ???? ??? ????????? ??????.', 'error');
+            }
+        }
+    </script>
+</body>
+</html>"##;
+    let html = html.replace(
+        "__MAX_UPLOAD_BYTES__",
+        &(MAX_UPLOAD_SIZE as u64).to_string(),
+    );
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate, max-age=0")
+        .header(
+            header::CACHE_CONTROL,
+            "no-store, no-cache, must-revalidate, max-age=0",
+        )
         .header(header::PRAGMA, "no-cache")
         .header(header::EXPIRES, "0")
         .header(
@@ -560,4 +856,202 @@ pub async fn handle_upload(
     }
 
     Err((StatusCode::BAD_REQUEST, "Файл не прикреплен".to_string()))
+}
+
+fn clipboard_err(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
+    (status, Json(serde_json::json!({"ok": false, "error": msg})))
+}
+
+pub async fn handle_clipboard_push(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(payload): Json<ClipboardPushRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.clipboard_enabled().await {
+        return Err(clipboard_err(
+            StatusCode::FORBIDDEN,
+            "????????????? ?????? ?????????",
+        ));
+    }
+    let header_code = headers
+        .get("x-access-code")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let current_code = state.access_code.read().await.clone();
+    if header_code.as_deref() != Some(current_code.as_str()) {
+        let ip = addr.ip().to_string();
+        if !state.check_rate_limit(&ip).await {
+            return Err(clipboard_err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "??????? ????? ???????? ??????",
+            ));
+        }
+        return Err(clipboard_err(StatusCode::UNAUTHORIZED, "???????? ???"));
+    }
+    let ip = addr.ip().to_string();
+    if !state.clipboard_check_rate(&format!("push:{ip}")).await {
+        return Err(clipboard_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "??????? ????? ???????? ??????",
+        ));
+    }
+    let size = payload.text.len();
+    if size == 0 || size > CLIPBOARD_MAX_TEXT_BYTES {
+        return Err(clipboard_err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &format!(
+                "???????????? ?????? ?????? (????. {} ????)",
+                CLIPBOARD_MAX_TEXT_BYTES
+            ),
+        ));
+    }
+    match state
+        .clipboard_add_text(payload.text, format!("phone:{ip}"))
+        .await
+    {
+        Ok(item) => Ok(Json(serde_json::json!({
+            "ok": true,
+            "id": item.id,
+            "size_bytes": item.size_bytes,
+        }))),
+        Err(e) if e == "duplicate" => Ok(Json(serde_json::json!({
+            "ok": true,
+            "duplicate": true,
+        }))),
+        Err(_) => Err(clipboard_err(
+            StatusCode::BAD_REQUEST,
+            "?? ??????? ????????? ?????",
+        )),
+    }
+}
+
+pub async fn handle_clipboard_pull(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Result<Json<ClipboardPullResponse>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.clipboard_enabled().await {
+        return Err(clipboard_err(
+            StatusCode::FORBIDDEN,
+            "????????????? ?????? ?????????",
+        ));
+    }
+    let header_code = headers
+        .get("x-access-code")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let current_code = state.access_code.read().await.clone();
+    if header_code.as_deref() != Some(current_code.as_str()) {
+        let ip = addr.ip().to_string();
+        if !state.check_rate_limit(&ip).await {
+            return Err(clipboard_err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "??????? ????? ???????? ??????",
+            ));
+        }
+        return Err(clipboard_err(StatusCode::UNAUTHORIZED, "???????? ???"));
+    }
+    let ip = addr.ip().to_string();
+    if !state.clipboard_check_rate(&format!("pull:{ip}")).await {
+        return Err(clipboard_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "??????? ????? ???????? ??????",
+        ));
+    }
+    Ok(Json(ClipboardPullResponse {
+        items: state.clipboard_visible_for_pull().await,
+    }))
+}
+
+pub async fn handle_clipboard_pc(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(payload): Json<ClipboardPushRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.clipboard_enabled().await {
+        return Err(clipboard_err(
+            StatusCode::FORBIDDEN,
+            "????????????? ?????? ?????????",
+        ));
+    }
+    let is_v2 = headers
+        .get("x-filehop-clipboard")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v == "2")
+        .unwrap_or(false);
+    if !is_v2 {
+        return Err(clipboard_err(
+            StatusCode::UPGRADE_REQUIRED,
+            "????????? ??????????? FileHop ? ?????????? ?????? ??????",
+        ));
+    }
+    let ip = addr.ip().to_string();
+    if !state.clipboard_check_rate(&format!("pc:{ip}")).await {
+        return Err(clipboard_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "??????? ????? ???????? ??????",
+        ));
+    }
+    let size = payload.text.len();
+    if size == 0 || size > CLIPBOARD_MAX_TEXT_BYTES {
+        return Err(clipboard_err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &format!(
+                "???????????? ?????? ?????? (????. {} ????)",
+                CLIPBOARD_MAX_TEXT_BYTES
+            ),
+        ));
+    }
+    let id = format!("{:016x}", rand::random::<u64>());
+    let sender_name = headers
+        .get("x-filehop-sender-name")
+        .and_then(|v| v.to_str().ok())
+        .map(sanitize_filename_component)
+        .filter(|v| !v.is_empty());
+    let preview: String = payload.text.chars().take(120).collect();
+    let req = ClipboardPcIncomingRequest {
+        id: id.clone(),
+        sender_ip: ip.clone(),
+        sender_name,
+        size_bytes: size,
+        preview,
+    };
+    let rx = state
+        .register_pc_clipboard_decision(id.clone(), payload.text, format!("pc:{ip}"), size)
+        .await;
+    let emitted = if let Some(h) = &state.app_handle {
+        h.emit("pc-clipboard-request", req).is_ok()
+    } else {
+        false
+    };
+    if !emitted {
+        let _ = state.resolve_pc_clipboard_decision(&id, false).await;
+        return Err(clipboard_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "?????????? ??????????",
+        ));
+    }
+    let accepted = match tokio::time::timeout(
+        std::time::Duration::from_secs(PC_UPLOAD_CONFIRM_TIMEOUT_SECS),
+        rx,
+    )
+    .await
+    {
+        Ok(Ok(v)) => v,
+        _ => {
+            let _ = state.resolve_pc_clipboard_decision(&id, false).await;
+            false
+        }
+    };
+    if !accepted {
+        return Err(clipboard_err(
+            StatusCode::FORBIDDEN,
+            "?????????? ???????? ?????",
+        ));
+    }
+    Ok(Json(serde_json::json!({"ok": true})))
 }

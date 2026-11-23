@@ -1,4 +1,6 @@
-use crate::server::models::{AppSettings, DeviceInfo, FileReceivedPayload, PendingDownload};
+use crate::server::models::{
+    AppSettings, ClipboardItem, DeviceInfo, FileReceivedPayload, PendingDownload,
+};
 use rand::Rng;
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
@@ -11,6 +13,12 @@ use tokio::sync::{Mutex, RwLock, oneshot};
 pub const DOWNLOAD_TOKEN_TTL_SECS: u64 = 600;
 pub const PC_UPLOAD_CONFIRM_TIMEOUT_SECS: u64 = 120;
 pub const MAX_PC_UPLOAD_SIZE: usize = 4 * 1024 * 1024 * 1024;
+pub const CLIPBOARD_MAX_TEXT_BYTES: usize = 64 * 1024;
+pub const CLIPBOARD_MAX_ITEMS: usize = 30;
+pub const CLIPBOARD_MAX_TOTAL_BYTES: usize = 512 * 1024;
+pub const CLIPBOARD_RATE_LIMIT_MAX: u32 = 20;
+pub const CLIPBOARD_RATE_LIMIT_WINDOW_SECS: u64 = 60;
+pub const CLIPBOARD_DEDUP_WINDOW_SECS: u64 = 120;
 
 pub fn now_secs() -> u64 {
     SystemTime::now()
@@ -105,6 +113,15 @@ pub fn find_local_ip() -> String {
     }
 }
 
+#[derive(Debug)]
+pub struct PendingClipboardDecision {
+    pub sender: oneshot::Sender<bool>,
+    pub text: String,
+    pub source: String,
+    pub created_at: u64,
+    pub size_bytes: usize,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub app_handle: Option<AppHandle>,
@@ -117,6 +134,10 @@ pub struct AppState {
     pub server_status: Arc<RwLock<ServerStatus>>,
     pub incoming_queue: Arc<Mutex<VecDeque<IncomingQueueItem>>>,
     pub pc_decisions: Arc<Mutex<HashMap<String, PendingIncomingDecision>>>,
+    pub clipboard_history: Arc<Mutex<VecDeque<ClipboardItem>>>,
+    pub clipboard_rate: Arc<RwLock<HashMap<String, (u32, u64)>>>,
+    pub clipboard_dedup: Arc<RwLock<HashMap<String, u64>>>,
+    pub pc_clipboard_decisions: Arc<Mutex<HashMap<String, PendingClipboardDecision>>>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, Default)]
@@ -147,6 +168,10 @@ impl AppState {
             server_status: Arc::new(RwLock::new(ServerStatus::default())),
             incoming_queue: Arc::new(Mutex::new(VecDeque::new())),
             pc_decisions: Arc::new(Mutex::new(HashMap::new())),
+            clipboard_history: Arc::new(Mutex::new(VecDeque::new())),
+            clipboard_rate: Arc::new(RwLock::new(HashMap::new())),
+            clipboard_dedup: Arc::new(RwLock::new(HashMap::new())),
+            pc_clipboard_decisions: Arc::new(Mutex::new(HashMap::new())),
         };
         state.load_settings_from_disk();
         state.cleanup_temp_orphans_on_startup();
@@ -167,6 +192,10 @@ impl AppState {
             server_status: Arc::new(RwLock::new(ServerStatus::default())),
             incoming_queue: Arc::new(Mutex::new(VecDeque::new())),
             pc_decisions: Arc::new(Mutex::new(HashMap::new())),
+            clipboard_history: Arc::new(Mutex::new(VecDeque::new())),
+            clipboard_rate: Arc::new(RwLock::new(HashMap::new())),
+            clipboard_dedup: Arc::new(RwLock::new(HashMap::new())),
+            pc_clipboard_decisions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -190,6 +219,8 @@ impl AppState {
                     _ => "system".to_string(),
                 },
                 manual_ip: parsed.manual_ip.trim().to_string(),
+                clipboard_sync_enabled: parsed.clipboard_sync_enabled,
+                clipboard_warning_ack: parsed.clipboard_warning_ack,
             };
             if let Ok(mut s) = self.settings.try_write() {
                 *s = settings;
@@ -401,5 +432,190 @@ impl AppState {
             return true;
         }
         false
+    }
+
+    pub async fn has_unsaved_incoming(&self) -> bool {
+        let q = self.incoming_queue.lock().await;
+        !q.is_empty()
+    }
+
+    pub async fn has_pending_pc_decisions(&self) -> bool {
+        let map = self.pc_decisions.lock().await;
+        !map.is_empty()
+    }
+
+    pub async fn close_guard_state(&self) -> (bool, usize, usize) {
+        let incoming = self.incoming_queue.lock().await.len();
+        let pending_pc = self.pc_decisions.lock().await.len();
+        (incoming > 0 || pending_pc > 0, incoming, pending_pc)
+    }
+
+    pub async fn discard_all_unsaved_incoming(&self) -> usize {
+        let items: Vec<IncomingQueueItem> = {
+            let mut q = self.incoming_queue.lock().await;
+            q.drain(..).collect()
+        };
+        let mut removed = 0usize;
+        for item in items {
+            let temp = PathBuf::from(&item.payload.temp_path);
+            if self.is_path_in_temp_dir(&temp) {
+                let _ = tokio::fs::remove_file(&temp).await;
+            }
+            removed += 1;
+        }
+        removed
+    }
+
+    pub async fn reject_all_pending_pc_decisions(&self) -> usize {
+        let pending: Vec<(String, PendingIncomingDecision)> = {
+            let mut map = self.pc_decisions.lock().await;
+            map.drain().collect()
+        };
+        let count = pending.len();
+        for (_id, decision) in pending {
+            let _ = decision.sender.send(false);
+        }
+        count
+    }
+
+    pub async fn clipboard_enabled(&self) -> bool {
+        self.settings.read().await.clipboard_sync_enabled
+    }
+
+    pub async fn clipboard_check_rate(&self, key: &str) -> bool {
+        let now = now_secs();
+        let mut map = self.clipboard_rate.write().await;
+        map.retain(|_, (_, ts)| now.saturating_sub(*ts) < CLIPBOARD_RATE_LIMIT_WINDOW_SECS);
+        let entry = map.entry(key.to_string()).or_insert((0, now));
+        if now.saturating_sub(entry.1) >= CLIPBOARD_RATE_LIMIT_WINDOW_SECS {
+            entry.0 = 0;
+            entry.1 = now;
+        }
+        entry.0 += 1;
+        entry.0 <= CLIPBOARD_RATE_LIMIT_MAX
+    }
+
+    fn clipboard_hash(text: &str) -> String {
+        // simple stable hash for dedup; not crypto, metadata only
+        let mut h: u64 = 1469598103934665603;
+        for b in text.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(1099511628211);
+        }
+        format!("{:016x}", h)
+    }
+
+    pub async fn clipboard_add_text(
+        &self,
+        text: String,
+        source: String,
+    ) -> Result<ClipboardItem, String> {
+        let size_bytes = text.len();
+        if size_bytes == 0 {
+            return Err("????? ????".to_string());
+        }
+        if size_bytes > CLIPBOARD_MAX_TEXT_BYTES {
+            return Err(format!(
+                "????? ????????? ????? {} ????",
+                CLIPBOARD_MAX_TEXT_BYTES
+            ));
+        }
+        let now = now_secs();
+        let hash = Self::clipboard_hash(&text);
+        {
+            let mut dedup = self.clipboard_dedup.write().await;
+            dedup.retain(|_, ts| now.saturating_sub(*ts) < CLIPBOARD_DEDUP_WINDOW_SECS);
+            if dedup.get(&hash).is_some() {
+                return Err("duplicate".to_string());
+            }
+            dedup.insert(hash, now);
+        }
+        let item = ClipboardItem {
+            id: format!("{:016x}", rand::random::<u64>()),
+            text,
+            source,
+            created_at: now,
+            size_bytes,
+        };
+        let mut hist = self.clipboard_history.lock().await;
+        hist.push_front(item.clone());
+        while hist.len() > CLIPBOARD_MAX_ITEMS {
+            hist.pop_back();
+        }
+        let mut total: usize = hist.iter().map(|i| i.size_bytes).sum();
+        while total > CLIPBOARD_MAX_TOTAL_BYTES && hist.len() > 1 {
+            if let Some(removed) = hist.pop_back() {
+                total = total.saturating_sub(removed.size_bytes);
+            } else {
+                break;
+            }
+        }
+        Ok(item)
+    }
+
+    pub async fn clipboard_list(&self) -> Vec<ClipboardItem> {
+        let hist = self.clipboard_history.lock().await;
+        hist.iter().cloned().collect()
+    }
+
+    pub async fn clipboard_clear(&self) {
+        let mut hist = self.clipboard_history.lock().await;
+        hist.clear();
+        let mut dedup = self.clipboard_dedup.write().await;
+        dedup.clear();
+    }
+
+    pub async fn clipboard_visible_for_pull(&self) -> Vec<ClipboardItem> {
+        // Items available to remote pull; cleared by clipboard_clear.
+        self.clipboard_list().await
+    }
+
+    pub async fn register_pc_clipboard_decision(
+        &self,
+        id: String,
+        text: String,
+        source: String,
+        size_bytes: usize,
+    ) -> oneshot::Receiver<bool> {
+        let (tx, rx) = oneshot::channel();
+        let mut map = self.pc_clipboard_decisions.lock().await;
+        map.insert(
+            id,
+            PendingClipboardDecision {
+                sender: tx,
+                text,
+                source,
+                created_at: now_secs(),
+                size_bytes,
+            },
+        );
+        rx
+    }
+
+    pub async fn resolve_pc_clipboard_decision(&self, id: &str, accepted: bool) -> bool {
+        let pending = {
+            let mut map = self.pc_clipboard_decisions.lock().await;
+            map.remove(id)
+        };
+        if let Some(p) = pending {
+            if accepted {
+                let _ = self.clipboard_add_text(p.text, p.source).await;
+            }
+            let _ = p.sender.send(accepted);
+            return true;
+        }
+        false
+    }
+
+    pub async fn reject_all_pending_pc_clipboard_decisions(&self) -> usize {
+        let pending: Vec<(String, PendingClipboardDecision)> = {
+            let mut map = self.pc_clipboard_decisions.lock().await;
+            map.drain().collect()
+        };
+        let count = pending.len();
+        for (_, p) in pending {
+            let _ = p.sender.send(false);
+        }
+        count
     }
 }

@@ -7,6 +7,8 @@
 export interface AppSettings {
   theme: 'system' | 'light' | 'dark';
   manual_ip: string;
+  clipboard_sync_enabled: boolean;
+  clipboard_warning_ack: boolean;
 }
 
 export interface FileReceivedPayload {
@@ -49,4 +51,31 @@ export interface TransferProgressPayload {
 export interface TransferCompletePayload {
   status: 'success' | 'error' | 'ok';
   message?: string;
+}
+
+export interface CloseRequestedPayload {
+  incomingCount: number;
+  pendingPcCount: number;
+}
+
+export interface CloseGuardState {
+  has_unsaved: boolean;
+  incoming_count: number;
+  pending_pc_count: number;
+}
+
+export interface ClipboardItem {
+  id: string;
+  text: string;
+  source: string;
+  created_at: number;
+  size_bytes: number;
+}
+
+export interface ClipboardPcIncomingRequest {
+  id: string;
+  sender_ip: string;
+  sender_name: string | null;
+  size_bytes: number;
+  preview: string;
 }

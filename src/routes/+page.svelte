@@ -7,6 +7,10 @@
     import { fly, fade } from 'svelte/transition';
     import type {
         AppSettings,
+        ClipboardItem,
+        ClipboardPcIncomingRequest,
+        CloseGuardState,
+        CloseRequestedPayload,
         DeviceInfo,
         FileReceivedPayload,
         IncomingTransferRequest,
@@ -26,6 +30,7 @@
     let devices: DeviceInfo[] = [];
     let updateInterval: ReturnType<typeof setInterval> | null = null;
     let theme: AppSettings['theme'] = 'system';
+    let settings: AppSettings | null = null;
     let settingsLoaded = false;
     let manualIp = '';
     let saveStatus = '';
@@ -34,6 +39,18 @@
     let isDragging = false;
     let toasts: Array<{id: number, message: string, type: 'info' | 'success' | 'error'}> = [];
     let toastId = 0;
+    let closeDialogOpen = false;
+    let closeDialogIncoming = 0;
+    let closeDialogPendingPc = 0;
+    let closeDialogBusy = false;
+    let closeDialogStatus = '';
+    let clipboardHistory: ClipboardItem[] = [];
+    let clipboardText = '';
+    let clipboardStatus = '';
+    let clipboardWarningOpen = false;
+    let clipboardBusy = false;
+    let pcClipboardRequests: ClipboardPcIncomingRequest[] = [];
+    let clipboardTargetIp = '';
     let transferProgress: {filename: string, percent: number, visible: boolean} = {filename: '', percent: 0, visible: false};
     let incomingQueue: FileReceivedPayload[] = [];
     let activeIncoming: FileReceivedPayload | null = null;
@@ -100,10 +117,11 @@
 
     async function loadData() {
         try {
-            const settings = await invoke<AppSettings>('get_settings');
+            const s = await invoke<AppSettings>('get_settings');
+            settings = s;
             if (!settingsLoaded) {
-                theme = settings.theme || 'system';
-                manualIp = settings.manual_ip || '';
+                theme = s.theme || 'system';
+                manualIp = s.manual_ip || '';
                 settingsLoaded = true;
             }
         } catch (e) { console.error("Settings error:", e); }
@@ -234,7 +252,172 @@
         }
     }
 
-    async function refreshIncomingQueue() {
+    let queueRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let queueRefreshInFlight = false;
+    let queueRefreshQueued = false;
+
+
+    async function handleCloseSaveAll() {
+        if (closeDialogBusy) return;
+        closeDialogBusy = true;
+        closeDialogStatus = '????????? ?????...';
+        try {
+            while (true) {
+                await refreshIncomingQueueNow();
+                if (incomingQueue.length === 0) break;
+                const item = incomingQueue[0];
+                activeIncoming = item;
+                const name = item.filename || 'file';
+                const dot = name.lastIndexOf('.');
+                const ext = dot > 0 && dot < name.length - 1 ? name.slice(dot + 1) : undefined;
+                const dest = await save({ defaultPath: name, filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : undefined });
+                if (!dest) {
+                    closeDialogStatus = '?????????? ????????. ????????????? ????? ???????? ? ???????.';
+                    await refreshIncomingQueueNow();
+                    const guard = await invoke<CloseGuardState>('get_close_guard_state');
+                    closeDialogIncoming = guard.incoming_count;
+                    closeDialogPendingPc = guard.pending_pc_count;
+                    closeDialogBusy = false;
+                    return;
+                }
+                await invoke('save_incoming_file', { id: item.id, destPath: dest });
+                showToast('???? ????????', 'success');
+            }
+            await refreshIncomingQueueNow();
+            const guard = await invoke<CloseGuardState>('get_close_guard_state');
+            closeDialogIncoming = guard.incoming_count;
+            closeDialogPendingPc = guard.pending_pc_count;
+            if (guard.has_unsaved) {
+                closeDialogStatus = '???????? ????????????? ????????. ???????? ????????.';
+                closeDialogBusy = false;
+                return;
+            }
+            closeDialogStatus = '????????? ??????????...';
+            await invoke('allow_window_close');
+        } catch (e) {
+            console.error('Close save error:', e);
+            closeDialogStatus = '?????? ??????????: ' + String(e);
+            closeDialogBusy = false;
+        }
+    }
+
+    async function handleCloseDiscardAll() {
+        if (closeDialogBusy) return;
+        closeDialogBusy = true;
+        closeDialogStatus = '????????? ??? ??????????...';
+        try {
+            await invoke('discard_unsaved_and_close');
+        } catch (e) {
+            console.error('Discard/close error:', e);
+            try { await invoke('allow_window_close'); } catch (_) {}
+        }
+    }
+
+    function handleCloseCancel() {
+        if (closeDialogBusy) return;
+        closeDialogOpen = false;
+        closeDialogStatus = '';
+    }
+
+    async function refreshClipboardHistory() {
+        try { clipboardHistory = await invoke<ClipboardItem[]>('get_clipboard_history'); }
+        catch (e) { console.error('Clipboard history error:', e); }
+    }
+
+    async function requestEnableClipboard() {
+        if (!settings) return;
+        if (settings.clipboard_warning_ack) {
+            try {
+                settings = await invoke<AppSettings>('set_clipboard_sync_enabled', { enabled: true, ackWarning: true });
+                clipboardStatus = '????????????? ?????? ????????.';
+                await refreshClipboardHistory();
+            } catch (e) { clipboardStatus = String(e); }
+            return;
+        }
+        clipboardWarningOpen = true;
+    }
+
+    async function confirmClipboardWarning() {
+        clipboardBusy = true;
+        try {
+            settings = await invoke<AppSettings>('set_clipboard_sync_enabled', { enabled: true, ackWarning: true });
+            clipboardWarningOpen = false;
+            clipboardStatus = '????????????? ?????? ????????.';
+            await refreshClipboardHistory();
+        } catch (e) { clipboardStatus = String(e); }
+        finally { clipboardBusy = false; }
+    }
+
+    async function disableClipboard() {
+        if (!settings) return;
+        clipboardBusy = true;
+        try {
+            settings = await invoke<AppSettings>('set_clipboard_sync_enabled', { enabled: false, ackWarning: false });
+            clipboardStatus = '????????????? ?????? ?????????.';
+        } catch (e) { clipboardStatus = String(e); }
+        finally { clipboardBusy = false; }
+    }
+
+    async function clearClipboardHistory() {
+        clipboardBusy = true;
+        try {
+            await invoke('clear_clipboard_history');
+            clipboardHistory = [];
+            clipboardStatus = '??????? ?????? ???????.';
+        } catch (e) { clipboardStatus = String(e); }
+        finally { clipboardBusy = false; }
+    }
+
+    async function pushClipboardTextDesktop() {
+        const text = clipboardText;
+        if (!text) { clipboardStatus = '??????? ????? ??? ????????.'; return; }
+        clipboardBusy = true;
+        try {
+            await invoke('push_clipboard_text', { text });
+            clipboardText = '';
+            clipboardStatus = '????? ???????? ? ??????? ??????.';
+            await refreshClipboardHistory();
+        } catch (e) { clipboardStatus = String(e); }
+        finally { clipboardBusy = false; }
+    }
+
+    async function copyClipboardItem(text: string) {
+        try {
+            if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+            else {
+                const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+            }
+            clipboardStatus = '????? ??????????.';
+        } catch (_) { clipboardStatus = '?? ??????? ???????????. ???????? ????? ???????.'; }
+    }
+
+    async function sendClipboardToPc() {
+        if (!clipboardTargetIp) { clipboardStatus = '???????? ??????????.'; return; }
+        if (!clipboardText) { clipboardStatus = '??????? ????? ??? ????????.'; return; }
+        clipboardBusy = true;
+        try {
+            await invoke('send_clipboard_to_device', { targetIp: clipboardTargetIp, text: clipboardText });
+            clipboardStatus = '????? ????????? ?? ??????????.';
+            clipboardText = '';
+            await refreshClipboardHistory();
+        } catch (e) { clipboardStatus = String(e); }
+        finally { clipboardBusy = false; }
+    }
+
+    async function respondPcClipboard(id: string, accepted: boolean) {
+        try {
+            await invoke('respond_pc_clipboard', { id, accepted });
+            pcClipboardRequests = pcClipboardRequests.filter(r => r.id !== id);
+            if (accepted) { await refreshClipboardHistory(); clipboardStatus = '????? ??????.'; }
+        } catch (e) { clipboardStatus = String(e); }
+    }
+
+    async function refreshIncomingQueueNow() {
+        if (queueRefreshInFlight) {
+            queueRefreshQueued = true;
+            return;
+        }
+        queueRefreshInFlight = true;
         try {
             incomingQueue = await invoke<FileReceivedPayload[]>('get_incoming_queue');
             if (!activeIncoming && incomingQueue.length > 0) {
@@ -251,7 +434,21 @@
             }
         } catch (e) {
             console.error('Queue error:', e);
+        } finally {
+            queueRefreshInFlight = false;
+            if (queueRefreshQueued) {
+                queueRefreshQueued = false;
+                void refreshIncomingQueueNow();
+            }
         }
+    }
+
+    function scheduleIncomingQueueRefresh(delay = 150) {
+        if (queueRefreshTimer) clearTimeout(queueRefreshTimer);
+        queueRefreshTimer = setTimeout(() => {
+            queueRefreshTimer = null;
+            void refreshIncomingQueueNow();
+        }, delay);
     }
 
     async function respondPcRequest(id: string, accepted: boolean) {
@@ -282,6 +479,8 @@
         let unlistenTransfer: UnlistenFn | undefined;
         let unlistenProgress: UnlistenFn | undefined;
         let unlistenDrag: UnlistenFn | undefined;
+        let unlistenClose: UnlistenFn | undefined;
+        let unlistenPcClipboard: UnlistenFn | undefined;
 
         const mq = window.matchMedia('(prefers-color-scheme: dark)');
         const handleSystemTheme = () => { if (theme === 'system') applyTheme('system'); };
@@ -289,12 +488,12 @@
 
         (async () => {
             await loadData();
-            await refreshIncomingQueue();
+            await refreshIncomingQueueNow();
+            await refreshClipboardHistory();
             if (disposed) return;
             updateInterval = setInterval(loadData, 3000);
-            unlistenQueue = await listen<void>('incoming-queue-updated', async () => {
-                await refreshIncomingQueue();
-                showToast('Получен новый файл', 'success');
+                        unlistenQueue = await listen<void>('incoming-queue-updated', () => {
+                scheduleIncomingQueueRefresh(120);
             });
             unlistenPcReq = await listen<IncomingTransferRequest>('pc-incoming-request', (event) => {
                 pcRequests = [...pcRequests, event.payload];
@@ -311,6 +510,22 @@
             unlistenProgress = await listen<TransferProgressPayload>('transfer-progress', (event) => {
                 transferProgress.percent = event.payload.percent;
             });
+
+            unlistenClose = await listen<CloseRequestedPayload>('close-requested', async (event) => {
+                if (disposed) return;
+                closeDialogIncoming = event.payload?.incomingCount ?? 0;
+                closeDialogPendingPc = event.payload?.pendingPcCount ?? 0;
+                closeDialogStatus = '';
+                closeDialogBusy = false;
+                closeDialogOpen = true;
+                await refreshIncomingQueueNow();
+            });
+
+            unlistenPcClipboard = await listen<ClipboardPcIncomingRequest>('pc-clipboard-request', (event) => {
+                if (disposed) return;
+                pcClipboardRequests = [...pcClipboardRequests, event.payload];
+                showToast('??????? ???????? ?????', 'info');
+            });
         })();
 
         registerDragDrop().then((cleanup) => {
@@ -321,12 +536,15 @@
         return () => {
             disposed = true;
             if (updateInterval) clearInterval(updateInterval);
+            if (queueRefreshTimer) clearTimeout(queueRefreshTimer);
             mq.removeEventListener('change', handleSystemTheme);
             unlistenQueue?.();
             unlistenPcReq?.();
             unlistenTransfer?.();
             unlistenProgress?.();
             unlistenDrag?.();
+            unlistenClose?.();
+            unlistenPcClipboard?.();
         };
     });
 
@@ -339,12 +557,12 @@
                 saveStatus = 'Сохранение...';
                 await invoke<string>('save_incoming_file', { id: activeIncoming.id, destPath: filePath });
                 showToast('Файл сохранен', 'success');
-                await refreshIncomingQueue();
+                await refreshIncomingQueueNow();
                 saveStatus = '';
             } else {
                 await invoke<void>('discard_incoming_file', { id: activeIncoming.id });
                 saveStatus = '';
-                await refreshIncomingQueue();
+                await refreshIncomingQueueNow();
                 showToast('Сохранение отменено, временный файл удалён', 'info');
             }
         } catch (err) {
@@ -357,7 +575,7 @@
         if (!activeIncoming) return;
         try {
             await invoke('discard_incoming_file', { id: activeIncoming.id });
-            await refreshIncomingQueue();
+            await refreshIncomingQueueNow();
             saveStatus = '';
             showToast('Входящий файл отклонён', 'info');
         } catch (e) {
@@ -371,7 +589,9 @@
         :global(:root) { --transition-speed: 0.3s; --font-sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif; --font-mono: 'Cascadia Code', 'Fira Code', Consolas, monospace; }
         :global(.theme-light) { --bg-app: #f8fafc; --bg-panel: #ffffff; --bg-panel-hover: #f1f5f9; --text-main: #0f172a; --text-muted: #64748b; --border-color: #e2e8f0; --primary: #6366f1; --primary-hover: #4f46e5; --primary-glow: rgba(99, 102, 241, 0.4); --success: #10b981; --error: #ef4444; --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05); --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1); --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1); }
         :global(.theme-dark) { --bg-app: #0f172a; --bg-panel: #1e293b; --bg-panel-hover: #334155; --text-main: #f8fafc; --text-muted: #94a3b8; --border-color: #334155; --primary: #6366f1; --primary-hover: #4f46e5; --primary-glow: rgba(99, 102, 241, 0.4); --success: #10b981; --error: #ef4444; --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.3), 0 2px 4px -2px rgb(0 0 0 / 0.3); --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.5), 0 4px 6px -4px rgb(0 0 0 / 0.5); }
-        :global(body) { margin: 0; background: var(--bg-app); color: var(--text-main); font-family: var(--font-sans); overflow: hidden; transition: background-color var(--transition-speed) ease, color var(--transition-speed) ease; }
+        :global(*, *::before, *::after) { box-sizing: border-box; }
+        :global(html, body) { margin: 0; width: 100%; max-width: 100%; overflow-x: hidden; }
+        :global(body) { background: var(--bg-app); color: var(--text-main); font-family: var(--font-sans); overflow-y: hidden; transition: background-color var(--transition-speed) ease, color var(--transition-speed) ease; }
     </style>
 </svelte:head>
 
@@ -461,12 +681,66 @@
                     </div>
                 {/if}
             </div>
-        {:else if activeTab === 'settings'}
+                {:else if activeTab === 'settings'}
             <div class="panel" in:fade={{ duration: 200 }}>
-                <h2>Настройки приложения</h2>
-                <div class="form-group"><label for="themeSelect">Тема оформления</label><select id="themeSelect" bind:value={theme} class="input-field"><option value="system">Системная</option><option value="light">Светлая</option><option value="dark">Темная</option></select></div>
-                <div class="form-group"><label for="manualIp">Ручной IP-адрес</label><input id="manualIp" type="text" bind:value={manualIp} placeholder="192.168.1.100" class="input-field" /><span class="hint">Оставьте пустым для автоопределения (исключает VPN/WSL)</span>{#if settingsError}<p class="settings-error">{settingsError}</p>{/if}</div>
-                <p class="auto-save-hint"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>Настройки сохраняются автоматически</p>
+                <h2>????????? ??????????</h2>
+                <div class="form-group"><label for="themeSelect">???? ??????????</label><select id="themeSelect" bind:value={theme} class="input-field"><option value="system">?????????</option><option value="light">???????</option><option value="dark">??????</option></select></div>
+                <div class="form-group"><label for="manualIp">?????? IP-?????</label><input id="manualIp" type="text" bind:value={manualIp} placeholder="192.168.1.100" class="input-field" /><span class="hint">???????? ?????? ??? ??????????????? (????????? VPN/WSL)</span>{#if settingsError}<p class="settings-error">{settingsError}</p>{/if}</div>
+                <p class="auto-save-hint">????????? ??????????? ?????????????</p>
+
+                <div class="clipboard-card">
+                    <div class="clipboard-head">
+                        <h3>????? ??????</h3>
+                        {#if settings?.clipboard_sync_enabled}
+                            <span class="clipboard-indicator on">????????</span>
+                        {:else}
+                            <span class="clipboard-indicator">?????????</span>
+                        {/if}
+                    </div>
+                    <p class="hint">?? ????????? ?????????. ????? ?????????? ?? ????????? ???? HTTP ?????? ?? ?????? ????????. ??????? ???????? ?????? ? ?????? ? ????????? ??? ???????????. ????? ??????: 64 ??.</p>
+                    <div class="notif-actions row">
+                        {#if settings?.clipboard_sync_enabled}
+                            <button class="btn-secondary" on:click={disableClipboard} disabled={clipboardBusy}>?????????</button>
+                        {:else}
+                            <button class="btn-primary" on:click={requestEnableClipboard} disabled={clipboardBusy}>????????</button>
+                        {/if}
+                        <button class="btn-secondary" on:click={clearClipboardHistory} disabled={clipboardBusy}>???????? ???????</button>
+                    </div>
+
+                    {#if settings?.clipboard_sync_enabled}
+                        <div class="form-group" style="margin-top:1rem;">
+                            <label for="clipboardText">?????</label>
+                            <textarea id="clipboardText" class="input-field" rows="4" bind:value={clipboardText} placeholder="??????? ????? ??? ???????? ??? ?????????? ? ???????"></textarea>
+                        </div>
+                        <div class="notif-actions row">
+                            <button class="btn-primary" on:click={pushClipboardTextDesktop} disabled={clipboardBusy}>????????? ? ???????</button>
+                            <button class="btn-secondary" on:click={sendClipboardToPc} disabled={clipboardBusy || devices.length === 0}>????????? ?? ??</button>
+                        </div>
+                        {#if devices.length > 0}
+                            <div class="form-group" style="margin-top:0.75rem;">
+                                <label for="clipboardTarget">?????????? ??? ??-??</label>
+                                <select id="clipboardTarget" class="input-field" bind:value={clipboardTargetIp}>
+                                    <option value="">???????? ??????????</option>
+                                    {#each devices as d (d.ip)}<option value={d.ip}>{d.name} ({d.ip})</option>{/each}
+                                </select>
+                            </div>
+                        {/if}
+                    {/if}
+
+                    {#if clipboardStatus}<p class="status-message">{clipboardStatus}</p>{/if}
+
+                    {#if clipboardHistory.length > 0}
+                        <div class="clipboard-history">
+                            {#each clipboardHistory as item (item.id)}
+                                <div class="clipboard-item">
+                                    <div class="notif-meta">{item.source} ? {item.size_bytes} ? ? {new Date(item.created_at * 1000).toLocaleTimeString()}</div>
+                                    <textarea class="input-field clipboard-text" rows="3" readonly>{item.text}</textarea>
+                                    <div class="notif-actions row"><button class="btn-secondary" on:click={() => copyClipboardItem(item.text)}>??????????</button></div>
+                                </div>
+                            {/each}
+                        </div>
+                    {/if}
+                </div>
             </div>
         {/if}
     </main>
@@ -483,7 +757,48 @@
             </div>
         </div>
     {/if}
-    {#each pcRequests as req (req.id)}
+    {#if clipboardWarningOpen}
+    <div class="close-overlay" in:fade={{ duration: 120 }} out:fade={{ duration: 120 }}>
+        <div class="close-dialog" role="dialog" aria-modal="true">
+            <h3>???????? ????????????? ???????</h3>
+            <p class="close-text">????? ?????? ?????????? ?? ????????? ???? HTTP ??? ??????????. ????????? ?????? ? ?????????? ????. ???????? ??????????? ?????? ?? ?????? ???????? ????????????. ??????? ???????? ?????? ? ??????, ????? ?????? 64 ??.</p>
+            <div class="close-actions">
+                <button class="btn-primary" on:click={confirmClipboardWarning} disabled={clipboardBusy}>????????</button>
+                <button class="btn-secondary" on:click={() => clipboardWarningOpen = false} disabled={clipboardBusy}>??????</button>
+            </div>
+        </div>
+    </div>
+{/if}
+
+{#each pcClipboardRequests as req (req.id)}
+    <div class="notification pc-request" in:fly={{ y: 20 }}>
+        <div class="notif-header"><span class="notif-title">???????? ?????</span><span class="notif-size">{req.size_bytes} ?</span></div>
+        <div class="notif-meta">??: {req.sender_name || req.sender_ip} ({req.sender_ip})</div>
+        <textarea class="input-field clipboard-text" rows="4" readonly>{req.preview}</textarea>
+        <div class="notif-actions row"><button class="btn-primary" on:click={() => respondPcClipboard(req.id, true)}>???????</button><button class="btn-secondary" on:click={() => respondPcClipboard(req.id, false)}>?????????</button></div>
+    </div>
+{/each}
+
+{#if closeDialogOpen}
+    <div class="close-overlay" in:fade={{ duration: 120 }} out:fade={{ duration: 120 }}>
+        <div class="close-dialog" role="dialog" aria-modal="true">
+            <h3>????????????? ??????</h3>
+            <p class="close-text">
+                {#if closeDialogIncoming > 0}? ??????? ???? ????????????? ?????: {closeDialogIncoming}. {/if}
+                {#if closeDialogPendingPc > 0}???? ???????? ??????? ??, ????????? ???????: {closeDialogPendingPc}. {/if}
+                ???????? ???????? ????? ?????????.
+            </p>
+            {#if closeDialogStatus}<p class="close-status">{closeDialogStatus}</p>{/if}
+            <div class="close-actions">
+                <button class="btn-primary" on:click={handleCloseSaveAll} disabled={closeDialogBusy}>?????????</button>
+                <button class="btn-secondary" on:click={handleCloseDiscardAll} disabled={closeDialogBusy}>?? ?????????</button>
+                <button class="btn-secondary" on:click={handleCloseCancel} disabled={closeDialogBusy}>??????</button>
+            </div>
+        </div>
+    </div>
+{/if}
+
+{#each pcRequests as req (req.id)}
         <div class="notification pc-request" in:fly={{ y: 20, duration: 300 }}>
             <div class="notif-header"><span class="notif-title">Запрос на передачу</span><span class="notif-size">{(req.size / 1024 / 1024).toFixed(2)} MB</span></div>
             <div class="notif-filename">{req.filename}</div>
@@ -503,7 +818,7 @@
     :global(.theme-light) { --bg-app: #f8fafc; --bg-panel: #ffffff; --bg-panel-hover: #f1f5f9; --text-main: #0f172a; --text-muted: #64748b; --border-color: #e2e8f0; --primary: #6366f1; --primary-hover: #4f46e5; --primary-glow: rgba(99, 102, 241, 0.4); --success: #10b981; --error: #ef4444; --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05); --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1); --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1); }
     :global(.theme-dark) { --bg-app: #0f172a; --bg-panel: #1e293b; --bg-panel-hover: #334155; --text-main: #f8fafc; --text-muted: #94a3b8; --border-color: #334155; --primary: #6366f1; --primary-hover: #4f46e5; --primary-glow: rgba(99, 102, 241, 0.4); --success: #10b981; --error: #ef4444; --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.3), 0 2px 4px -2px rgb(0 0 0 / 0.3); --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.5), 0 4px 6px -4px rgb(0 0 0 / 0.5); }
     
-    .app-layout { display: flex; height: 100vh; background: var(--bg-app); transition: background-color var(--transition-speed) ease; }
+    .app-layout { display: flex; min-height: 100vh; height: 100vh; width: 100%; max-width: 100%; overflow-x: hidden; background: var(--bg-app); transition: background-color var(--transition-speed) ease; }
     .sidebar { width: 240px; background: var(--bg-panel); border-right: 1px solid var(--border-color); display: flex; flex-direction: column; padding: 1.5rem 0; transition: background-color var(--transition-speed) ease, border-color var(--transition-speed) ease; }
     .logo-section { padding: 0 1.5rem 1.5rem 1.5rem; border-bottom: 1px solid var(--border-color); margin-bottom: 1rem; display: flex; align-items: center; gap: 0.75rem; }
     .logo-icon { width: 36px; height: 36px; background: linear-gradient(135deg, var(--primary) 0%, #818cf8 100%); border-radius: 8px; display: flex; align-items: center; justify-content: center; color: white; box-shadow: var(--shadow-md); }
@@ -512,8 +827,8 @@
     .nav-menu button { display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem 1rem; background: transparent; border: none; border-radius: 8px; color: var(--text-muted); font-size: 0.9rem; font-weight: 500; cursor: pointer; transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1); text-align: left; outline: none; }
     .nav-menu button:hover { background: var(--bg-panel-hover); color: var(--text-main); }
     .nav-menu button.active { background: var(--primary); color: white; box-shadow: var(--shadow-md); }
-    .main-content { flex: 1; padding: 2rem; overflow-y: auto; background: var(--bg-app); transition: background-color var(--transition-speed) ease; }
-    .panel { background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 16px; padding: 2rem; max-width: 700px; margin: 0 auto; box-shadow: var(--shadow-md); transition: background-color var(--transition-speed) ease, border-color var(--transition-speed) ease, box-shadow var(--transition-speed) ease; }
+    .main-content { flex: 1; min-width: 0; padding: 2rem; overflow-y: auto; overflow-x: hidden; background: var(--bg-app); transition: background-color var(--transition-speed) ease; }
+    .panel { background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 16px; padding: 2rem; max-width: 700px; width: 100%; margin: 0 auto; box-shadow: var(--shadow-md); transition: background-color var(--transition-speed) ease, border-color var(--transition-speed) ease, box-shadow var(--transition-speed) ease; overflow-wrap: anywhere; }
     .panel h2 { margin: 0 0 1.5rem 0; font-size: 1.5rem; font-weight: 700; color: var(--text-main); letter-spacing: -0.025em; }
     .center-panel { display: flex; flex-direction: column; align-items: center; text-align: center; }
     .toggle-container { display: flex; gap: 0.5rem; margin-bottom: 2rem; background: var(--bg-app); padding: 0.375rem; border-radius: 12px; border: 1px solid var(--border-color); }
@@ -549,20 +864,20 @@
     .send-hint { color: var(--text-muted); font-size: 1rem; margin: 0; }
     .file-selected { margin-bottom: 1.5rem; display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
     .file-icon { color: var(--primary); margin-bottom: 0.5rem; }
-    .file-name { font-size: 1.1rem; font-weight: 600; color: var(--text-main); margin: 0; word-break: break-all; }
+    .file-name { font-size: 1.1rem; font-weight: 600; color: var(--text-main); margin: 0; overflow-wrap: anywhere; word-break: break-word; }
     .file-hint { color: var(--text-muted); font-size: 0.875rem; margin: 0; }
     .status-message { margin-top: 1rem; color: var(--primary); font-weight: 500; }
     .link-block { width: 100%; margin: 1.5rem 0 1rem; text-align: left; }
     .link-row { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
-    .link-field { flex: 1; min-width: 0; padding: 0.6rem 0.75rem; background: var(--bg-app); border: 1px solid var(--border-color); border-radius: 8px; color: var(--text-main); font-size: 0.8rem; font-family: var(--font-mono); box-sizing: border-box; }
+    .link-field { flex: 1; min-width: 0; width: 100%; padding: 0.6rem 0.75rem; background: var(--bg-app); border: 1px solid var(--border-color); border-radius: 8px; color: var(--text-main); font-size: 0.8rem; font-family: var(--font-mono); box-sizing: border-box; overflow-wrap: anywhere; }
     .copy-btn { padding: 0.6rem 1rem; white-space: nowrap; }
     .device-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.75rem; }
     .device-item { display: flex; justify-content: space-between; align-items: center; padding: 1rem 1.25rem; background: var(--bg-app); border: 1px solid var(--border-color); border-radius: 8px; transition: all 0.2s ease; }
     .device-item:hover { border-color: var(--primary); box-shadow: var(--shadow-sm); }
     .device-info { display: flex; flex-direction: column; }
     .device-header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.25rem; }
-    .device-name { font-weight: 600; }
-    .device-ip { font-size: 0.85rem; color: var(--text-muted); font-family: var(--font-mono); }
+    .device-name { font-weight: 600; overflow-wrap: anywhere; word-break: break-word; }
+    .device-ip { font-size: 0.85rem; color: var(--text-muted); font-family: var(--font-mono); overflow-wrap: anywhere; }
     .status-dot { width: 8px; height: 8px; background: var(--success); border-radius: 50%; position: relative; }
     .status-dot::after { content: ''; position: absolute; top: 0; left: 0; width: 100%; height: 100%; border-radius: 50%; background: var(--success); animation: pulse 2s infinite; }
     @keyframes pulse { 0% { transform: scale(1); opacity: 0.8; } 100% { transform: scale(3); opacity: 0; } }
@@ -579,28 +894,59 @@
     .btn-secondary { display: inline-flex; align-items: center; gap: 0.5rem; background: var(--bg-app); color: var(--text-main); border: 1px solid var(--border-color); padding: 0.75rem 1.5rem; border-radius: 8px; font-weight: 500; font-size: 0.9rem; cursor: pointer; transition: all 0.2s ease; outline: none; }
     .btn-secondary:hover { background: var(--bg-panel-hover); border-color: var(--primary); }
     .full-width { width: 100%; margin-top: 0.75rem; }
-    .notification { position: fixed; bottom: 2rem; right: 2rem; width: 320px; background: var(--bg-panel); border: 1px solid var(--border-color); border-left: 4px solid var(--primary); border-radius: 12px; padding: 1.25rem; box-shadow: var(--shadow-lg); z-index: 100; }
+    .notification { position: fixed; bottom: 2rem; right: 2rem; width: min(320px, calc(100vw - 2rem)); background: var(--bg-panel); border: 1px solid var(--border-color); border-left: 4px solid var(--primary); border-radius: 12px; padding: 1.25rem; box-shadow: var(--shadow-lg); z-index: 100; }
     .notif-header { display: flex; justify-content: space-between; margin-bottom: 0.5rem; }
     .notif-title { font-weight: 600; }
     .notif-size { font-size: 0.85rem; color: var(--text-muted); }
-    .notif-filename { font-size: 0.9rem; color: var(--text-muted); word-break: break-all; margin-bottom: 0.5rem; }
+    .notif-filename { font-size: 0.9rem; color: var(--text-muted); overflow-wrap: anywhere; word-break: break-word; margin-bottom: 0.5rem; }
     .notif-meta { font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.5rem; }
     .notif-actions { display: flex; flex-direction: column; gap: 0.5rem; }
     .notif-actions.row { flex-direction: row; }
     .notif-actions.row button { flex: 1; }
-    .pc-request { bottom: 2rem; left: 2rem; right: auto; border-left-color: #f59e0b; }
+    .pc-request { bottom: 2rem; left: 2rem; right: auto; border-left-color: #f59e0b; width: min(320px, calc(100vw - 2rem)); }
+    .close-overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); display: flex; align-items: center; justify-content: center; padding: 1rem; z-index: 1200; }
+    .close-dialog { width: min(560px, 100%); background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 16px; padding: 1.5rem; box-shadow: var(--shadow-lg); }
+    .close-dialog h3 { margin: 0 0 0.75rem 0; font-size: 1.25rem; }
+    .close-text { margin: 0 0 1rem 0; color: var(--text-muted); line-height: 1.5; overflow-wrap: anywhere; }
+    .close-status { margin: 0 0 1rem 0; font-size: 0.9rem; color: var(--text-main); overflow-wrap: anywhere; }
+    .close-actions { display: flex; gap: 0.75rem; flex-wrap: wrap; }
+    .close-actions button { flex: 1 1 140px; }
+    .clipboard-card { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--border-color); }
+    .clipboard-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.5rem; }
+    .clipboard-head h3 { margin: 0; font-size: 1.1rem; }
+    .clipboard-indicator { font-size: 0.75rem; padding: 0.2rem 0.55rem; border-radius: 999px; background: var(--bg-panel-hover); color: var(--text-muted); border: 1px solid var(--border-color); }
+    .clipboard-indicator.on { color: var(--success); border-color: rgba(16,185,129,0.35); }
+    .clipboard-history { margin-top: 1rem; display: flex; flex-direction: column; gap: 0.75rem; }
+    .clipboard-item { padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-app); }
+    .clipboard-text { width: 100%; resize: vertical; font-family: var(--font-mono); font-size: 0.85rem; }
     .code-row { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; width: 100%; }
     .small-btn { padding: 0.35rem 0.6rem; font-size: 0.75rem; }
     .settings-error { margin-top: 0.5rem; color: var(--error); font-size: 0.85rem; }
     .spinner { width: 32px; height: 32px; border: 3px solid var(--border-color); border-top-color: var(--primary); border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 1rem; }
     @keyframes spin { to { transform: rotate(360deg); } }
-    .transfer-progress { position: fixed; bottom: 2rem; right: 2rem; width: 320px; background: var(--bg-panel); border: 1px solid var(--border-color); border-left: 4px solid var(--primary); border-radius: 12px; padding: 1.25rem; box-shadow: var(--shadow-lg); z-index: 100; }
+    .transfer-progress { position: fixed; bottom: 2rem; right: 2rem; width: min(320px, calc(100vw - 2rem)); background: var(--bg-panel); border: 1px solid var(--border-color); border-left: 4px solid var(--primary); border-radius: 12px; padding: 1.25rem; box-shadow: var(--shadow-lg); z-index: 100; }
     .progress-header { display: flex; justify-content: space-between; margin-bottom: 0.75rem; font-size: 0.9rem; font-weight: 500; }
     .progress-bar { width: 100%; height: 8px; background: var(--bg-app); border-radius: 8px; overflow: hidden; }
     .progress-fill { height: 100%; background: linear-gradient(90deg, var(--primary), var(--primary-hover)); transition: width 0.3s ease; border-radius: 8px; }
     .toast-container { position: fixed; top: 2rem; right: 2rem; display: flex; flex-direction: column; gap: 0.75rem; z-index: 1000; pointer-events: none; }
-    .toast { display: flex; align-items: center; gap: 0.75rem; padding: 0.875rem 1.25rem; background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 8px; box-shadow: var(--shadow-lg); font-size: 0.9rem; font-weight: 500; pointer-events: auto; min-width: 250px; }
+    .toast { display: flex; align-items: center; gap: 0.75rem; padding: 0.875rem 1.25rem; background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 8px; box-shadow: var(--shadow-lg); font-size: 0.9rem; font-weight: 500; pointer-events: auto; min-width: min(250px, calc(100vw - 2rem)); max-width: calc(100vw - 2rem); overflow-wrap: anywhere; }
     .toast-success { border-left: 4px solid var(--success); color: var(--success); }
     .toast-error { border-left: 4px solid var(--error); color: var(--error); }
     .toast-info { border-left: 4px solid var(--primary); color: var(--primary); }
+
+    @media (max-width: 900px) {
+        .app-layout { flex-direction: column; height: auto; min-height: 100vh; }
+        .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border-color); padding: 1rem 0; }
+        .nav-menu { flex-direction: row; flex-wrap: wrap; }
+        .nav-menu button { flex: 1 1 140px; justify-content: center; }
+        .main-content { overflow-y: visible; padding: 1rem; }
+        .notification, .transfer-progress { left: 1rem; right: 1rem; width: auto; max-width: none; }
+        .pc-request { left: 1rem; right: 1rem; }
+    }
+    @media (max-width: 560px) {
+        .info-grid { grid-template-columns: 1fr; }
+        .link-row { flex-direction: column; }
+        .toggle-container { flex-direction: column; width: 100%; }
+        .toggle-container button { width: 100%; }
+    }
 </style>

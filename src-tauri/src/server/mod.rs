@@ -18,6 +18,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/upload_pc", post(handle_pc_upload))
         .route("/download", get(handle_download))
         .route("/api/status", get(get_status))
+        .route("/clipboard/push", post(handle_clipboard_push))
+        .route("/clipboard/pull", get(handle_clipboard_pull))
+        .route("/clipboard/pc", post(handle_clipboard_pc))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_SIZE))
         .with_state(state)
 }

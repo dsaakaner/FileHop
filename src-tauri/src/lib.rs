@@ -1,13 +1,17 @@
 pub mod server;
 
 use server::filename::sanitize_filename_component;
-use server::models::{AppSettings, DeviceInfo, FileReceivedPayload};
+use server::models::{AppSettings, ClipboardItem, DeviceInfo, FileReceivedPayload};
 use server::state::{AppState, ServerStatus, now_secs};
 use std::ffi::OsStr;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tauri::{Emitter, Manager, command};
+use tauri::{Emitter, Manager, WindowEvent, command};
+
+static CLOSE_ALLOWED: AtomicBool = AtomicBool::new(false);
+const CLOSE_GUARD_TIMEOUT_SECS: u64 = 7;
 
 #[command]
 async fn get_incoming_queue(
@@ -88,8 +92,6 @@ async fn prepare_file_for_download(
 }
 
 use std::sync::Arc as StdArc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 static SEND_CANCEL: std::sync::OnceLock<StdArc<AtomicBool>> = std::sync::OnceLock::new();
 
 fn send_cancel_flag() -> StdArc<AtomicBool> {
@@ -111,6 +113,180 @@ async fn respond_pc_transfer(
     state: tauri::State<'_, AppState>,
 ) -> Result<bool, String> {
     Ok(state.resolve_pc_decision(&id, accepted).await)
+}
+
+#[command]
+async fn get_clipboard_history(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<ClipboardItem>, String> {
+    Ok(state.clipboard_list().await)
+}
+
+#[command]
+async fn clear_clipboard_history(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.clipboard_clear().await;
+    Ok(())
+}
+
+#[command]
+async fn set_clipboard_sync_enabled(
+    enabled: bool,
+    ack_warning: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<AppSettings, String> {
+    {
+        let mut s = state.settings.write().await;
+        if enabled && !s.clipboard_warning_ack && !ack_warning {
+            return Err("????????? ????????????? ??????????????".to_string());
+        }
+        if enabled && ack_warning {
+            s.clipboard_warning_ack = true;
+        }
+        s.clipboard_sync_enabled = enabled;
+        if !enabled {
+            // keep warning ack; history can remain in memory until cleared? requirement says clear history button exists; disabling should not silently send. Keep history but user can clear. We'll keep.
+        }
+    }
+    state.save_settings_to_disk().await?;
+    Ok(state.settings.read().await.clone())
+}
+
+#[command]
+async fn push_clipboard_text(
+    text: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ClipboardItem, String> {
+    if !state.clipboard_enabled().await {
+        return Err("????????????? ?????? ?????????".to_string());
+    }
+    if !state.clipboard_check_rate("desktop:push").await {
+        return Err("??????? ????? ???????? ??????".to_string());
+    }
+    state
+        .clipboard_add_text(text, "desktop".to_string())
+        .await
+        .map_err(|e| {
+            if e == "duplicate" {
+                "???????? ??? ???? ? ???????".to_string()
+            } else {
+                e
+            }
+        })
+}
+
+#[command]
+async fn respond_pc_clipboard(
+    id: String,
+    accepted: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<bool, String> {
+    Ok(state.resolve_pc_clipboard_decision(&id, accepted).await)
+}
+
+#[command]
+async fn send_clipboard_to_device(
+    target_ip: String,
+    text: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    if !state.clipboard_enabled().await {
+        return Err("????????????? ?????? ?????????".to_string());
+    }
+    if !state.clipboard_check_rate("desktop:pc-send").await {
+        return Err("??????? ????? ???????? ??????".to_string());
+    }
+    let ip: IpAddr = target_ip
+        .trim()
+        .parse()
+        .map_err(|_| "???????????? IP-????? ??????????".to_string())?;
+    let size = text.len();
+    if size == 0 || size > server::state::CLIPBOARD_MAX_TEXT_BYTES {
+        return Err(format!(
+            "???????????? ?????? ?????? (????. {} ????)",
+            server::state::CLIPBOARD_MAX_TEXT_BYTES
+        ));
+    }
+    let sender_name = hostname::get()
+        .map(|h| sanitize_filename_component(&h.to_string_lossy()))
+        .unwrap_or_else(|_| "FileHop-PC".to_string());
+    let url = match ip {
+        IpAddr::V4(v4) => format!("http://{}:7431/clipboard/pc", v4),
+        IpAddr::V6(v6) => format!("http://[{}]:7431/clipboard/pc", v6),
+    };
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("?????? ???????: {}", e))?;
+    let resp = client
+        .post(&url)
+        .header("X-FileHop-Clipboard", "2")
+        .header("X-FileHop-Sender-Name", sender_name)
+        .json(&serde_json::json!({"text": text}))
+        .send()
+        .await
+        .map_err(|e| format!("?????? ????: {}", e))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if status.is_success() {
+        let _ = state.clipboard_add_text(text, format!("pc:{ip}")).await;
+        return Ok(());
+    }
+    if status == reqwest::StatusCode::UPGRADE_REQUIRED {
+        return Err("????????? ?????? ?? ???????????? ????????????? ??????. ???????? FileHop ?? ????? ???????????.".to_string());
+    }
+    Err(if body.is_empty() {
+        format!("?????? ????????: {}", status)
+    } else {
+        body
+    })
+}
+
+#[derive(serde::Serialize)]
+struct CloseGuardState {
+    has_unsaved: bool,
+    incoming_count: usize,
+    pending_pc_count: usize,
+}
+
+#[command]
+async fn get_close_guard_state(
+    state: tauri::State<'_, AppState>,
+) -> Result<CloseGuardState, String> {
+    let (has_unsaved, incoming_count, pending_pc_count) = state.close_guard_state().await;
+    Ok(CloseGuardState {
+        has_unsaved,
+        incoming_count,
+        pending_pc_count,
+    })
+}
+
+#[command]
+async fn discard_unsaved_and_close(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    // Best-effort cleanup: errors must not block close.
+    let _ = state.discard_all_unsaved_incoming().await;
+    let _ = state.reject_all_pending_pc_decisions().await;
+    CLOSE_ALLOWED.store(true, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close();
+    } else {
+        app.exit(0);
+    }
+    Ok(())
+}
+
+#[command]
+async fn allow_window_close(app: tauri::AppHandle) -> Result<(), String> {
+    CLOSE_ALLOWED.store(true, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close();
+    } else {
+        app.exit(0);
+    }
+    Ok(())
 }
 
 #[command]
@@ -559,6 +735,15 @@ pub fn run() {
             send_file_to_device,
             cancel_send_file,
             respond_pc_transfer,
+            get_close_guard_state,
+            discard_unsaved_and_close,
+            allow_window_close,
+            get_clipboard_history,
+            clear_clipboard_history,
+            set_clipboard_sync_enabled,
+            push_clipboard_text,
+            respond_pc_clipboard,
+            send_clipboard_to_device,
             rotate_access_code,
             get_devices,
             update_settings,
@@ -567,6 +752,49 @@ pub fn run() {
             get_access_code,
             get_active_ip
         ])
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if CLOSE_ALLOWED.swap(false, Ordering::SeqCst) {
+                    return;
+                }
+                api.prevent_close();
+                let app = window.app_handle().clone();
+                let state = app.state::<AppState>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    let (has_unsaved, incoming_count, pending_pc_count) =
+                        state.close_guard_state().await;
+                    if !has_unsaved {
+                        CLOSE_ALLOWED.store(true, Ordering::SeqCst);
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.close();
+                        }
+                        return;
+                    }
+                    let payload = serde_json::json!({
+                        "incomingCount": incoming_count,
+                        "pendingPcCount": pending_pc_count,
+                    });
+                    if app.emit("close-requested", payload).is_err() {
+                        CLOSE_ALLOWED.store(true, Ordering::SeqCst);
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.close();
+                        }
+                        return;
+                    }
+                    let app_for_timeout = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(CLOSE_GUARD_TIMEOUT_SECS)).await;
+                        CLOSE_ALLOWED.store(true, Ordering::SeqCst);
+                        if let Some(w) = app_for_timeout.get_webview_window("main") {
+                            let _ = w.close();
+                        }
+                    });
+                });
+            }
+        })
         .setup(|app| {
             let state = AppState::new(app.handle().clone());
             app.manage(state.clone());
