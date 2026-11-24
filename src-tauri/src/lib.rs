@@ -12,6 +12,37 @@ use tauri::{Emitter, Manager, WindowEvent, command};
 
 static CLOSE_ALLOWED: AtomicBool = AtomicBool::new(false);
 const CLOSE_GUARD_TIMEOUT_SECS: u64 = 7;
+pub const DISCOVERY_PORT: u16 = 7433;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BeaconInfo {
+    pub name: String,
+    pub ip: String,
+}
+
+pub fn parse_beacon_message(msg: &str) -> Option<BeaconInfo> {
+    if !msg.starts_with("BEACON|") {
+        return None;
+    }
+    let parts: Vec<&str> = msg.trim().split('|').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let name = sanitize_device_name(parts[1])?;
+    let ip_str = parts[2].trim();
+    let parsed_ip = ip_str.parse::<IpAddr>().ok()?;
+    Some(BeaconInfo {
+        name,
+        ip: parsed_ip.to_string(),
+    })
+}
+
+pub fn is_self_discovery_ip(ip: &str, active_ip: &str, local_ips: &[String]) -> bool {
+    if ip == active_ip && !active_ip.is_empty() {
+        return true;
+    }
+    local_ips.iter().any(|o| o == ip)
+}
 
 #[command]
 async fn get_incoming_queue(
@@ -27,18 +58,43 @@ async fn save_incoming_file(
     dest_path: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
+    if state.take_discarded_incoming(&id).await {
+        return Err("Входящий файл уже был отклонён".to_string());
+    }
     let payload = state
         .remove_incoming_by_id(&id)
         .await
         .ok_or_else(|| "Входящий файл не найден или уже обработан".to_string())?;
     let temp = PathBuf::from(&payload.temp_path);
     if !state.is_path_in_temp_dir(&temp) {
-        state.enqueue_incoming(payload).await;
+        let _ = state.enqueue_incoming(payload).await;
+        if let Some(h) = &state.app_handle {
+            let _ = h.emit("incoming-queue-updated", ());
+        }
         return Err("Недопустимый путь временного файла".to_string());
     }
-    tokio::fs::copy(&temp, &dest_path)
-        .await
-        .map_err(|e| format!("Ошибка сохранения: {}", e))?;
+    if let Err(e) = tokio::fs::copy(&temp, &dest_path).await {
+        if state.take_discarded_incoming(&id).await {
+            let _ = tokio::fs::remove_file(&temp).await;
+            if let Some(h) = &state.app_handle {
+                let _ = h.emit("incoming-queue-updated", ());
+            }
+            return Err("Входящий файл был отклонён во время сохранения".to_string());
+        }
+        let _ = state.enqueue_incoming(payload).await;
+        if let Some(h) = &state.app_handle {
+            let _ = h.emit("incoming-queue-updated", ());
+        }
+        return Err(format!("Ошибка сохранения: {}", e));
+    }
+    if state.take_discarded_incoming(&id).await {
+        let _ = tokio::fs::remove_file(&dest_path).await;
+        let _ = tokio::fs::remove_file(&temp).await;
+        if let Some(h) = &state.app_handle {
+            let _ = h.emit("incoming-queue-updated", ());
+        }
+        return Err("Входящий файл был отклонён во время сохранения".to_string());
+    }
     let _ = tokio::fs::remove_file(&temp).await;
     if let Some(h) = &state.app_handle {
         let _ = h.emit("incoming-queue-updated", ());
@@ -59,6 +115,9 @@ async fn discard_incoming_file(
         if let Some(h) = &state.app_handle {
             let _ = h.emit("incoming-queue-updated", ());
         }
+    } else {
+        // If save is in progress, mark for deterministic resolution on save completion.
+        state.mark_incoming_discarded(&id).await;
     }
     Ok(())
 }
@@ -137,7 +196,7 @@ async fn set_clipboard_sync_enabled(
     {
         let mut s = state.settings.write().await;
         if enabled && !s.clipboard_warning_ack && !ack_warning {
-            return Err("????????? ????????????? ??????????????".to_string());
+            return Err("Требуется подтверждение предупреждения".to_string());
         }
         if enabled && ack_warning {
             s.clipboard_warning_ack = true;
@@ -157,17 +216,17 @@ async fn push_clipboard_text(
     state: tauri::State<'_, AppState>,
 ) -> Result<ClipboardItem, String> {
     if !state.clipboard_enabled().await {
-        return Err("????????????? ?????? ?????????".to_string());
+        return Err("Синхронизация буфера отключена".to_string());
     }
     if !state.clipboard_check_rate("desktop:push").await {
-        return Err("??????? ????? ???????? ??????".to_string());
+        return Err("Слишком много запросов буфера".to_string());
     }
     state
         .clipboard_add_text(text, "desktop".to_string())
         .await
         .map_err(|e| {
             if e == "duplicate" {
-                "???????? ??? ???? ? ???????".to_string()
+                "Элемент уже есть в истории".to_string()
             } else {
                 e
             }
@@ -190,19 +249,19 @@ async fn send_clipboard_to_device(
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     if !state.clipboard_enabled().await {
-        return Err("????????????? ?????? ?????????".to_string());
+        return Err("Синхронизация буфера отключена".to_string());
     }
     if !state.clipboard_check_rate("desktop:pc-send").await {
-        return Err("??????? ????? ???????? ??????".to_string());
+        return Err("Слишком много запросов буфера".to_string());
     }
     let ip: IpAddr = target_ip
         .trim()
         .parse()
-        .map_err(|_| "???????????? IP-????? ??????????".to_string())?;
+        .map_err(|_| "Некорректный IP-адрес получателя".to_string())?;
     let size = text.len();
     if size == 0 || size > server::state::CLIPBOARD_MAX_TEXT_BYTES {
         return Err(format!(
-            "???????????? ?????? ?????? (????. {} ????)",
+            "Недопустимый размер текста (макс. {} байт)",
             server::state::CLIPBOARD_MAX_TEXT_BYTES
         ));
     }
@@ -217,7 +276,7 @@ async fn send_clipboard_to_device(
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(30))
         .build()
-        .map_err(|e| format!("?????? ???????: {}", e))?;
+        .map_err(|e| format!("Ошибка запроса: {}", e))?;
     let resp = client
         .post(&url)
         .header("X-FileHop-Clipboard", "2")
@@ -225,7 +284,7 @@ async fn send_clipboard_to_device(
         .json(&serde_json::json!({"text": text}))
         .send()
         .await
-        .map_err(|e| format!("?????? ????: {}", e))?;
+        .map_err(|e| format!("Ошибка чтения: {}", e))?;
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
     if status.is_success() {
@@ -233,31 +292,35 @@ async fn send_clipboard_to_device(
         return Ok(());
     }
     if status == reqwest::StatusCode::UPGRADE_REQUIRED {
-        return Err("????????? ?????? ?? ???????????? ????????????? ??????. ???????? FileHop ?? ????? ???????????.".to_string());
+        return Err("Целевой клиент не поддерживает подтверждение буфера. Обновите FileHop на обеих устройствах.".to_string());
     }
     Err(if body.is_empty() {
-        format!("?????? ????????: {}", status)
+        format!("Ошибка получателя: {}", status)
     } else {
         body
     })
 }
 
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 struct CloseGuardState {
     has_unsaved: bool,
     incoming_count: usize,
     pending_pc_count: usize,
+    pending_pc_clipboard_count: usize,
 }
 
 #[command]
 async fn get_close_guard_state(
     state: tauri::State<'_, AppState>,
 ) -> Result<CloseGuardState, String> {
-    let (has_unsaved, incoming_count, pending_pc_count) = state.close_guard_state().await;
+    let (has_unsaved, incoming_count, pending_pc_count, pending_pc_clipboard_count) =
+        state.close_guard_state().await;
     Ok(CloseGuardState {
         has_unsaved,
         incoming_count,
         pending_pc_count,
+        pending_pc_clipboard_count,
     })
 }
 
@@ -269,6 +332,7 @@ async fn discard_unsaved_and_close(
     // Best-effort cleanup: errors must not block close.
     let _ = state.discard_all_unsaved_incoming().await;
     let _ = state.reject_all_pending_pc_decisions().await;
+    let _ = state.reject_all_pending_pc_clipboard_decisions().await;
     CLOSE_ALLOWED.store(true, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.close();
@@ -286,6 +350,14 @@ async fn allow_window_close(app: tauri::AppHandle) -> Result<(), String> {
     } else {
         app.exit(0);
     }
+    Ok(())
+}
+
+#[command]
+async fn ack_close_guard(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state
+        .close_guard_last_ack_ms
+        .store(now_secs() * 1000, Ordering::SeqCst);
     Ok(())
 }
 
@@ -615,7 +687,7 @@ fn start_background(state: AppState) {
             .chars()
             .take(64)
             .collect::<String>();
-        let broadcast_addr = "255.255.255.255:7433";
+        let broadcast_addr = format!("255.255.255.255:{}", DISCOVERY_PORT);
 
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -624,17 +696,17 @@ fn start_background(state: AppState) {
                 continue;
             }
             let msg = format!("BEACON|{}|{}", hostname, ip);
-            let _ = socket.send_to(msg.as_bytes(), broadcast_addr).await;
+            let _ = socket.send_to(msg.as_bytes(), &broadcast_addr).await;
         }
     });
 
     // UDP beacon receiver
     let recv_state = state.clone();
     tauri::async_runtime::spawn(async move {
-        let socket = match tokio::net::UdpSocket::bind("0.0.0.0:7433").await {
+        let socket = match tokio::net::UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)).await {
             Ok(s) => s,
             Err(e) => {
-                let msg = format!("Не удалось слушать порт 7433: {}", e);
+                let msg = format!("Не удалось слушать порт {}: {}", DISCOVERY_PORT, e);
                 eprintln!("[UDP] {}", msg);
                 let mut st = recv_state.server_status.write().await;
                 st.discovery_receiver_ok = false;
@@ -660,30 +732,20 @@ fn start_background(state: AppState) {
                 continue;
             }
             let msg = String::from_utf8_lossy(&buf[..len]);
-            if !msg.starts_with("BEACON|") {
-                continue;
-            }
-            let parts: Vec<&str> = msg.trim().split('|').collect();
-            if parts.len() != 3 {
-                continue;
-            }
-            let Some(name) = sanitize_device_name(parts[1]) else {
+            let Some(beacon) = parse_beacon_message(&msg) else {
                 continue;
             };
-            let ip_str = parts[2].trim();
-            let Ok(parsed_ip) = ip_str.parse::<IpAddr>() else {
-                continue;
-            };
-            let ip = parsed_ip.to_string();
+            let name = beacon.name;
+            let ip = beacon.ip;
 
             // ignore self
             let active_ip = recv_state.get_active_ip().await;
             let mut own_ips = server::state::list_local_ipv4s();
-            if !active_ip.is_empty() {
-                own_ips.push(active_ip);
-            }
-            if own_ips.iter().any(|o| o == &ip) {
+            if is_self_discovery_ip(&ip, &active_ip, &own_ips) {
                 continue;
+            }
+            if !active_ip.is_empty() && !own_ips.iter().any(|o| o == &active_ip) {
+                own_ips.push(active_ip.clone());
             }
 
             let now = now_secs();
@@ -725,83 +787,117 @@ fn start_background(state: AppState) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if let Err(e) = tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![
-            get_incoming_queue,
-            save_incoming_file,
-            discard_incoming_file,
-            prepare_file_for_download,
-            send_file_to_device,
-            cancel_send_file,
-            respond_pc_transfer,
-            get_close_guard_state,
-            discard_unsaved_and_close,
-            allow_window_close,
-            get_clipboard_history,
-            clear_clipboard_history,
-            set_clipboard_sync_enabled,
-            push_clipboard_text,
-            respond_pc_clipboard,
-            send_clipboard_to_device,
-            rotate_access_code,
-            get_devices,
-            update_settings,
-            get_settings,
-            get_server_status,
-            get_access_code,
-            get_active_ip
-        ])
-        .on_window_event(|window, event| {
-            if window.label() != "main" {
-                return;
-            }
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if CLOSE_ALLOWED.swap(false, Ordering::SeqCst) {
+    if let Err(e) =
+        tauri::Builder::default()
+            .plugin(tauri_plugin_dialog::init())
+            .invoke_handler(tauri::generate_handler![
+                get_incoming_queue,
+                save_incoming_file,
+                discard_incoming_file,
+                prepare_file_for_download,
+                send_file_to_device,
+                cancel_send_file,
+                respond_pc_transfer,
+                get_close_guard_state,
+                discard_unsaved_and_close,
+                allow_window_close,
+                ack_close_guard,
+                get_clipboard_history,
+                clear_clipboard_history,
+                set_clipboard_sync_enabled,
+                push_clipboard_text,
+                respond_pc_clipboard,
+                send_clipboard_to_device,
+                rotate_access_code,
+                get_devices,
+                update_settings,
+                get_settings,
+                get_server_status,
+                get_access_code,
+                get_active_ip
+            ])
+            .on_window_event(|window, event| {
+                if window.label() != "main" {
                     return;
                 }
-                api.prevent_close();
-                let app = window.app_handle().clone();
-                let state = app.state::<AppState>().inner().clone();
-                tauri::async_runtime::spawn(async move {
-                    let (has_unsaved, incoming_count, pending_pc_count) =
-                        state.close_guard_state().await;
-                    if !has_unsaved {
-                        CLOSE_ALLOWED.store(true, Ordering::SeqCst);
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.close();
-                        }
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    if CLOSE_ALLOWED.swap(false, Ordering::SeqCst) {
                         return;
                     }
-                    let payload = serde_json::json!({
-                        "incomingCount": incoming_count,
-                        "pendingPcCount": pending_pc_count,
-                    });
-                    if app.emit("close-requested", payload).is_err() {
-                        CLOSE_ALLOWED.store(true, Ordering::SeqCst);
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.close();
-                        }
-                        return;
-                    }
-                    let app_for_timeout = app.clone();
+                    api.prevent_close();
+                    let app = window.app_handle().clone();
+                    let state = app.state::<AppState>().inner().clone();
                     tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(Duration::from_secs(CLOSE_GUARD_TIMEOUT_SECS)).await;
-                        CLOSE_ALLOWED.store(true, Ordering::SeqCst);
-                        if let Some(w) = app_for_timeout.get_webview_window("main") {
-                            let _ = w.close();
+                        let (
+                            has_unsaved,
+                            incoming_count,
+                            pending_pc_count,
+                            pending_pc_clipboard_count,
+                        ) = state.close_guard_state().await;
+                        if !has_unsaved {
+                            CLOSE_ALLOWED.store(true, Ordering::SeqCst);
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.close();
+                            }
+                            return;
                         }
+                        let payload = serde_json::json!({
+                            "incomingCount": incoming_count,
+                            "pendingPcCount": pending_pc_count,
+                            "pendingPcClipboardCount": pending_pc_clipboard_count,
+                        });
+                        state
+                            .close_guard_last_ack_ms
+                            .store(now_secs() * 1000, Ordering::SeqCst);
+                        if app.emit("close-requested", payload).is_err() {
+                            CLOSE_ALLOWED.store(true, Ordering::SeqCst);
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.close();
+                            }
+                            return;
+                        }
+                        let app_for_timeout = app.clone();
+                        let state_for_timeout = state.clone();
+                        tauri::async_runtime::spawn(async move {
+                            loop {
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                                let (still_has_unsaved, _, _, _) =
+                                    state_for_timeout.close_guard_state().await;
+                                if !still_has_unsaved {
+                                    return;
+                                }
+                                let last_ack_ms = state_for_timeout
+                                    .close_guard_last_ack_ms
+                                    .load(Ordering::SeqCst);
+                                let now_ms = now_secs() * 1000;
+                                if now_ms.saturating_sub(last_ack_ms)
+                                    < CLOSE_GUARD_TIMEOUT_SECS * 1000
+                                {
+                                    continue;
+                                }
+                                // Fallback: UI not responsive / did not ack within timeout.
+                                let _ = state_for_timeout.discard_all_unsaved_incoming().await;
+                                let _ = state_for_timeout.reject_all_pending_pc_decisions().await;
+                                let _ = state_for_timeout
+                                    .reject_all_pending_pc_clipboard_decisions()
+                                    .await;
+                                CLOSE_ALLOWED.store(true, Ordering::SeqCst);
+                                if let Some(w) = app_for_timeout.get_webview_window("main") {
+                                    let _ = w.close();
+                                }
+                                return;
+                            }
+                        });
                     });
-                });
-            }
-        })
-        .setup(|app| {
-            let state = AppState::new(app.handle().clone());
-            app.manage(state.clone());
-            start_background(state);
-            Ok(())
-        })
-        .run(tauri::generate_context!())
+                }
+            })
+            .setup(|app| {
+                let state = AppState::new(app.handle().clone());
+                app.manage(state.clone());
+                start_background(state);
+                Ok(())
+            })
+            .run(tauri::generate_context!())
     {
         eprintln!("[FileHop] Ошибка запуска приложения: {}", e);
     }

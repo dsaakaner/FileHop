@@ -319,21 +319,42 @@ async fn mobile_page_contains_expected_russian_strings_without_mojibake() {
         .unwrap();
     let html = String::from_utf8(body.to_vec()).unwrap();
     for s in [
-        "????????? ?? ??",
-        "????????",
-        "??????????",
-        "????????",
-        "??????",
+        "Отправить на ПК",
+        "Отменить",
+        "Ожидание",
+        "Отправка",
+        "Отправлено",
+        "Ошибка",
+        "Буфер обмена",
+        "Код доступа",
+        "Файлы для отправки",
     ] {
         assert!(html.contains(s), "mobile page missing: {s}");
     }
-    assert!(!html.contains("????????"));
+    let has_mojibake = {
+        let mut count = 0usize;
+        for ch in html.chars() {
+            if ch == '?' {
+                count += 1;
+                if count >= 5 {
+                    break;
+                }
+            } else {
+                count = 0;
+            }
+        }
+        count >= 5
+    };
+    assert!(
+        !has_mojibake,
+        "mobile page contains mojibake question-mark runs"
+    );
 }
 
 #[tokio::test]
 async fn close_guard_state_reflects_unsaved_and_pending_pc() {
     let (state, dir) = make_state();
-    let (has, inc, pc) = state.close_guard_state().await;
+    let (has, inc, pc, _clip) = state.close_guard_state().await;
     assert!(!has);
     assert_eq!(inc, 0);
     assert_eq!(pc, 0);
@@ -348,10 +369,10 @@ async fn close_guard_state_reflects_unsaved_and_pending_pc() {
         source: "phone".to_string(),
         sender_ip: Some("127.0.0.1".to_string()),
     };
-    state.enqueue_incoming(payload).await;
+    let _ = state.enqueue_incoming(payload).await;
     let _rx = state.register_pc_decision("pc1".to_string()).await;
 
-    let (has, inc, pc) = state.close_guard_state().await;
+    let (has, inc, pc, _clip) = state.close_guard_state().await;
     assert!(has);
     assert_eq!(inc, 1);
     assert_eq!(pc, 1);
@@ -366,7 +387,7 @@ async fn discard_all_unsaved_removes_only_managed_temp_files() {
     let outside = dir.join("outside.txt");
     std::fs::write(&outside, b"outside").unwrap();
 
-    state
+    let _ = state
         .enqueue_incoming(filehop_temp_lib::server::models::FileReceivedPayload {
             id: "m1".to_string(),
             filename: "m.txt".to_string(),
@@ -376,7 +397,7 @@ async fn discard_all_unsaved_removes_only_managed_temp_files() {
             sender_ip: None,
         })
         .await;
-    state
+    let _ = state
         .enqueue_incoming(filehop_temp_lib::server::models::FileReceivedPayload {
             id: "o1".to_string(),
             filename: "o.txt".to_string(),
@@ -408,8 +429,8 @@ async fn reject_all_pending_pc_decisions_resolves_waiters() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-fn enable_clipboard(state: &filehop_temp_lib::server::state::AppState) {
-    let mut s = state.settings.blocking_write();
+async fn enable_clipboard(state: &filehop_temp_lib::server::state::AppState) {
+    let mut s = state.settings.write().await;
     s.clipboard_sync_enabled = true;
     s.clipboard_warning_ack = true;
 }
@@ -438,7 +459,7 @@ async fn clipboard_push_rejected_when_disabled() {
 #[tokio::test]
 async fn clipboard_push_requires_valid_code() {
     let (state, dir) = make_state();
-    enable_clipboard(&state);
+    enable_clipboard(&state).await;
     let app = filehop_temp_lib::server::create_router(state);
     let resp = app
         .oneshot(
@@ -459,7 +480,7 @@ async fn clipboard_push_requires_valid_code() {
 #[tokio::test]
 async fn clipboard_push_rejects_oversize() {
     let (state, dir) = make_state();
-    enable_clipboard(&state);
+    enable_clipboard(&state).await;
     let code = state.access_code.read().await.clone();
     let app = filehop_temp_lib::server::create_router(state);
     let big = "a".repeat(filehop_temp_lib::server::state::CLIPBOARD_MAX_TEXT_BYTES + 1);
@@ -498,7 +519,7 @@ async fn clipboard_pull_rejected_when_disabled_or_unauthorized() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
-    enable_clipboard(&state);
+    enable_clipboard(&state).await;
     let resp = app
         .oneshot(
             Request::builder()
@@ -533,7 +554,7 @@ async fn clipboard_pc_requires_v2_and_enabled() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
-    enable_clipboard(&state);
+    enable_clipboard(&state).await;
     let resp = app
         .oneshot(
             Request::builder()
@@ -552,7 +573,7 @@ async fn clipboard_pc_requires_v2_and_enabled() {
 #[tokio::test]
 async fn clipboard_dedup_and_limits_unit() {
     let (state, dir) = make_state();
-    enable_clipboard(&state);
+    enable_clipboard(&state).await;
     let first = state
         .clipboard_add_text("hello".to_string(), "desktop".to_string())
         .await
@@ -568,4 +589,989 @@ async fn clipboard_dedup_and_limits_unit() {
     state.clipboard_clear().await;
     assert!(state.clipboard_list().await.is_empty());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn upload_rejects_file_after_code() {
+    let (state, dir) = make_state();
+    let code = state.access_code.read().await.clone();
+    let app = filehop_temp_lib::server::create_router(state);
+
+    let boundary = "BOUNDARY-order";
+    let body = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"code\"\r\n\r\n{code}\r\n--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--{b}--\r\n",
+        b = boundary,
+        code = code
+    );
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/upload")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={}", boundary),
+                )
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    assert!(
+        status.is_success(),
+        "expected success, got {status}: {text}"
+    );
+    assert!(
+        text.contains("Получено файлов: 1"),
+        "unexpected body: {text}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn upload_pc_rejects_before_write_when_queue_full() {
+    let (state, dir) = make_state();
+    {
+        let mut q = state.incoming_queue.lock().await;
+        for i in 0..filehop_temp_lib::server::state::INCOMING_QUEUE_MAX_ITEMS {
+            q.push_back(filehop_temp_lib::server::state::IncomingQueueItem {
+                payload: filehop_temp_lib::server::models::FileReceivedPayload {
+                    id: format!("id-{i}"),
+                    filename: format!("f-{i}.bin"),
+                    temp_path: dir.join(format!("dummy-{i}")).to_string_lossy().to_string(),
+                    size: 1,
+                    source: "test".to_string(),
+                    sender_ip: None,
+                },
+                created_at: filehop_temp_lib::server::state::now_secs(),
+            });
+        }
+    }
+
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let boundary = "BOUNDARY-pc-full";
+    let body = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.bin\"\r\nContent-Type: application/octet-stream\r\n\r\nhello\r\n--{b}--\r\n",
+        b = boundary
+    );
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/upload_pc")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={}", boundary),
+                )
+                .header("x-filehop-version", "2")
+                .header("x-filehop-sender", "TestPC")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::INSUFFICIENT_STORAGE);
+    let mut entries = tokio::fs::read_dir(&dir).await.unwrap();
+    let mut managed = Vec::new();
+    while let Some(e) = entries.next_entry().await.unwrap() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with("pc_") || name.starts_with("up_") || name.starts_with("pcstage_") {
+            managed.push(name);
+        }
+    }
+    assert!(
+        managed.is_empty(),
+        "managed temp files left behind: {:?}",
+        managed
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn upload_pc_cleans_temp_on_decline() {
+    let (state, dir) = make_state();
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let boundary = "BOUNDARY-pc-decline";
+    let body = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"decline.bin\"\r\nContent-Type: application/octet-stream\r\n\r\nhello\r\n--{b}--\r\n",
+        b = boundary
+    );
+
+    let req = app.oneshot(
+        Request::builder()
+            .method("POST")
+            .uri("/upload_pc")
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .header("x-filehop-version", "2")
+            .header("x-filehop-sender", "TestPC")
+            .body(Body::from(body))
+            .unwrap(),
+    );
+
+    let resp_handle = tokio::spawn(async move { req.await.unwrap() });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let pending = state.pc_decisions.lock().await;
+    let id = pending.keys().next().cloned().expect("pending decision");
+    drop(pending);
+    let _ = state.resolve_pc_decision(&id, false).await;
+
+    let resp = resp_handle.await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    let mut entries = tokio::fs::read_dir(&dir).await.unwrap();
+    let mut managed = Vec::new();
+    while let Some(e) = entries.next_entry().await.unwrap() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with("pc_") || name.starts_with("pcstage_") {
+            managed.push(name);
+        }
+    }
+    assert!(
+        managed.is_empty(),
+        "temp files left after decline: {:?}",
+        managed
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn clipboard_push_rate_limit_enforced() {
+    let (state, dir) = make_state();
+    enable_clipboard(&state).await;
+    let code = state.access_code.read().await.clone();
+    let app = filehop_temp_lib::server::create_router(state.clone());
+
+    let mut last_status = StatusCode::OK;
+    for i in 0..25 {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/clipboard/push")
+                    .header("content-type", "application/json")
+                    .header("x-access-code", &code)
+                    .body(Body::from(
+                        serde_json::json!({"text": format!("msg-{i}")}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        last_status = resp.status();
+        if last_status == StatusCode::TOO_MANY_REQUESTS {
+            break;
+        }
+    }
+    assert_eq!(last_status, StatusCode::TOO_MANY_REQUESTS);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn clipboard_limits_items_total_dedup_parallel_and_disable_cleanup() {
+    let (state, dir) = make_state();
+    enable_clipboard(&state).await;
+
+    for i in 0..35 {
+        let _ = state
+            .clipboard_add_text(format!("item-{i}"), "desktop".to_string())
+            .await;
+    }
+    assert!(
+        state.clipboard_list().await.len() <= filehop_temp_lib::server::state::CLIPBOARD_MAX_ITEMS
+    );
+
+    state.clipboard_clear().await;
+    for i in 0..40 {
+        let _ = state
+            .clipboard_add_text(
+                format!("{i}-{}", "x".repeat(32 * 1024)),
+                "desktop".to_string(),
+            )
+            .await;
+    }
+    let total: usize = state
+        .clipboard_list()
+        .await
+        .iter()
+        .map(|i| i.size_bytes)
+        .sum();
+    assert!(total <= filehop_temp_lib::server::state::CLIPBOARD_MAX_TOTAL_BYTES);
+
+    state.clipboard_clear().await;
+    let _ = state
+        .clipboard_add_text("dup".to_string(), "desktop".to_string())
+        .await
+        .unwrap();
+    let dup = state
+        .clipboard_add_text("dup".to_string(), "desktop".to_string())
+        .await;
+    assert_eq!(dup.unwrap_err(), "duplicate");
+
+    let code = state.access_code.read().await.clone();
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let mut handles = Vec::new();
+    for i in 0..5 {
+        let app = app.clone();
+        let code = code.clone();
+        handles.push(tokio::spawn(async move {
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/clipboard/push")
+                    .header("content-type", "application/json")
+                    .header("x-access-code", code)
+                    .body(Body::from(
+                        serde_json::json!({"text": format!("par-{i}")}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }));
+    }
+    for h in handles {
+        let status = h.await.unwrap();
+        assert!(
+            status.is_success()
+                || status == StatusCode::TOO_MANY_REQUESTS
+                || status == StatusCode::BAD_REQUEST
+        );
+    }
+
+    state.clipboard_clear().await;
+    let _ = state
+        .clipboard_add_text("secret".to_string(), "desktop".to_string())
+        .await
+        .unwrap();
+    {
+        let mut s = state.settings.write().await;
+        s.clipboard_sync_enabled = false;
+    }
+    state.clipboard_clear().await;
+    assert!(state.clipboard_list().await.is_empty());
+    assert!(state.clipboard_visible_for_pull().await.is_empty());
+
+    let err = state
+        .clipboard_add_text(
+            "TOPSECRET-SHOULD-NOT-ECHO".repeat(40000),
+            "desktop".to_string(),
+        )
+        .await
+        .unwrap_err();
+    assert!(!err.contains("TOPSECRET-SHOULD-NOT-ECHO"));
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn pc_body(filename: &str, content: &str, boundary: &str) -> String {
+    format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n{content}\r\n--{b}--\r\n",
+        b = boundary,
+        filename = filename,
+        content = content
+    )
+}
+
+async fn wait_for_pending_decision(state: &filehop_temp_lib::server::state::AppState) -> String {
+    for _ in 0..100 {
+        let pending = state.pc_decisions.lock().await;
+        if let Some(id) = pending.keys().next().cloned() {
+            return id;
+        }
+        drop(pending);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("pending pc decision did not appear");
+}
+
+async fn managed_temp_names(dir: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut entries = tokio::fs::read_dir(dir).await.unwrap();
+    while let Some(e) = entries.next_entry().await.unwrap() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with("pc_")
+            || name.starts_with("up_")
+            || name.starts_with("pcstage_")
+            || name.starts_with("dl_")
+        {
+            out.push(name);
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn upload_pc_large_file_waits_for_decision_no_write_beyond_staging_then_reject_cleans() {
+    let (state, dir) = make_state();
+    state
+        .pc_pre_consent_stage_bytes
+        .store(8, std::sync::atomic::Ordering::Relaxed);
+    state
+        .pc_confirm_timeout_secs
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let boundary = "BOUNDARY-large";
+    let content = "0123456789ABCDEFGHIJ"; // 20 bytes > staging 8
+    let body = pc_body("large.bin", content, boundary);
+
+    let req = app.oneshot(
+        Request::builder()
+            .method("POST")
+            .uri("/upload_pc")
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .header("x-filehop-version", "2")
+            .header("x-filehop-sender", "TestPC")
+            .body(Body::from(body))
+            .unwrap(),
+    );
+    let resp_handle = tokio::spawn(async move { req.await.unwrap() });
+
+    let id = wait_for_pending_decision(&state).await;
+    let names = managed_temp_names(&dir).await;
+    assert!(
+        names.is_empty(),
+        "no managed temp should be written before consent: {:?}",
+        names
+    );
+
+    let _ = state.resolve_pc_decision(&id, false).await;
+    let resp = resp_handle.await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let names = managed_temp_names(&dir).await;
+    assert!(names.is_empty(), "temp cleaned after reject: {:?}", names);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn upload_pc_over_8mib_default_staging_waits_and_no_temp_before_consent() {
+    let (state, dir) = make_state();
+    // default staging is 8 MiB; use 8 MiB + 1 byte
+    state
+        .pc_confirm_timeout_secs
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let boundary = "BOUNDARY-8mib";
+    let content = "a".repeat(8 * 1024 * 1024 + 1);
+    let body = pc_body("big.bin", &content, boundary);
+
+    let req = app.oneshot(
+        Request::builder()
+            .method("POST")
+            .uri("/upload_pc")
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .header("x-filehop-version", "2")
+            .header("x-filehop-sender", "TestPC")
+            .body(Body::from(body))
+            .unwrap(),
+    );
+    let resp_handle = tokio::spawn(async move { req.await.unwrap() });
+
+    let id = wait_for_pending_decision(&state).await;
+    let names = managed_temp_names(&dir).await;
+    assert!(
+        names.is_empty(),
+        "no managed temp before consent for >8MiB: {:?}",
+        names
+    );
+    let _ = state.resolve_pc_decision(&id, false).await;
+    let resp = resp_handle.await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert!(managed_temp_names(&dir).await.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn upload_pc_small_file_writes_within_staging_and_waits_for_decision() {
+    let (state, dir) = make_state();
+    state
+        .pc_pre_consent_stage_bytes
+        .store(1024, std::sync::atomic::Ordering::Relaxed);
+    state
+        .pc_confirm_timeout_secs
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let boundary = "BOUNDARY-small";
+    let body = pc_body("small.bin", "hello", boundary);
+
+    let req = app.oneshot(
+        Request::builder()
+            .method("POST")
+            .uri("/upload_pc")
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .header("x-filehop-version", "2")
+            .header("x-filehop-sender", "TestPC")
+            .body(Body::from(body))
+            .unwrap(),
+    );
+    let resp_handle = tokio::spawn(async move { req.await.unwrap() });
+
+    let id = wait_for_pending_decision(&state).await;
+    let names = managed_temp_names(&dir).await;
+    assert!(
+        names.iter().any(|n| n.starts_with("pcstage_")),
+        "small file should be staged before decision: {:?}",
+        names
+    );
+
+    let _ = state.resolve_pc_decision(&id, true).await;
+    let resp = resp_handle.await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let q = state.incoming_queue.lock().await;
+    assert_eq!(q.len(), 1);
+    drop(q);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn upload_pc_timeout_cleans_temp() {
+    let (state, dir) = make_state();
+    state
+        .pc_pre_consent_stage_bytes
+        .store(8, std::sync::atomic::Ordering::Relaxed);
+    state
+        .pc_confirm_timeout_secs
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let boundary = "BOUNDARY-timeout";
+    let body = pc_body("timeout.bin", "0123456789ABCDEFGHIJ", boundary);
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/upload_pc")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={}", boundary),
+                )
+                .header("x-filehop-version", "2")
+                .header("x-filehop-sender", "TestPC")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let names = managed_temp_names(&dir).await;
+    assert!(names.is_empty(), "temp cleaned after timeout: {:?}", names);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn upload_pc_parallel_decisions_do_not_cross() {
+    let (state, dir) = make_state();
+    state
+        .pc_pre_consent_stage_bytes
+        .store(1024, std::sync::atomic::Ordering::Relaxed);
+    state
+        .pc_confirm_timeout_secs
+        .store(5, std::sync::atomic::Ordering::Relaxed);
+    let app = filehop_temp_lib::server::create_router(state.clone());
+
+    let mk_req = |app: axum::Router, boundary: &str, name: &str| {
+        let body = pc_body(name, "content", boundary);
+        app.oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/upload_pc")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={}", boundary),
+                )
+                .header("x-filehop-version", "2")
+                .header("x-filehop-sender", "TestPC")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+
+    let state2 = state.clone();
+    let h1 = tokio::spawn(async move { mk_req(app, "B1", "a.bin").await.unwrap() });
+    let h2 = tokio::spawn(async move {
+        mk_req(
+            filehop_temp_lib::server::create_router(state2),
+            "B2",
+            "b.bin",
+        )
+        .await
+        .unwrap()
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let ids: Vec<String> = {
+        let pending = state.pc_decisions.lock().await;
+        pending.keys().cloned().collect()
+    };
+    assert_eq!(ids.len(), 2, "two pending decisions expected");
+    // accept first id seen, reject second
+    let _ = state.resolve_pc_decision(&ids[0], true).await;
+    let _ = state.resolve_pc_decision(&ids[1], false).await;
+
+    let r1 = h1.await.unwrap();
+    let r2 = h2.await.unwrap();
+    let statuses = [r1.status(), r2.status()];
+    assert!(statuses.contains(&StatusCode::OK));
+    assert!(statuses.contains(&StatusCode::FORBIDDEN));
+    let q = state.incoming_queue.lock().await;
+    assert_eq!(q.len(), 1);
+    drop(q);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn clipboard_body_limit_returns_413_before_handler_for_large_payload() {
+    let (state, dir) = make_state();
+    enable_clipboard(&state).await;
+    let code = state.access_code.read().await.clone();
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let big = "x".repeat(filehop_temp_lib::server::state::CLIPBOARD_MAX_BODY_BYTES + 1024);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/clipboard/push")
+                .header("content-type", "application/json")
+                .header("x-access-code", &code)
+                .body(Body::from(serde_json::json!({"text": big}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/clipboard/pc")
+                .header("content-type", "application/json")
+                .header("x-access-code", &code)
+                .body(Body::from(serde_json::json!({"text": big}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/clipboard/pull")
+                .header("x-access-code", &code)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn upload_rejects_when_incoming_queue_items_full_no_temp_written() {
+    let (state, dir) = make_state();
+    {
+        let mut q = state.incoming_queue.lock().await;
+        for i in 0..filehop_temp_lib::server::state::INCOMING_QUEUE_MAX_ITEMS {
+            q.push_back(filehop_temp_lib::server::state::IncomingQueueItem {
+                payload: filehop_temp_lib::server::models::FileReceivedPayload {
+                    id: format!("id-{i}"),
+                    filename: format!("f-{i}.bin"),
+                    temp_path: dir.join(format!("dummy-{i}")).to_string_lossy().to_string(),
+                    size: 1,
+                    source: "test".to_string(),
+                    sender_ip: None,
+                },
+                created_at: filehop_temp_lib::server::state::now_secs(),
+            });
+        }
+    }
+    let code = state.access_code.read().await.clone();
+    let app = filehop_temp_lib::server::create_router(state);
+    let boundary = "BOUNDARY-qfull";
+    let body = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"x.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--{b}--\r\n",
+        b = boundary
+    );
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/upload")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={}", boundary),
+                )
+                .header("x-access-code", &code)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INSUFFICIENT_STORAGE);
+    let names = managed_temp_names(&dir).await;
+    assert!(
+        names.iter().all(|n| n.starts_with("dummy-")),
+        "no upload temp written: {:?}",
+        names
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn incoming_ttl_cleanup_removes_expired_managed_temp() {
+    let (state, dir) = make_state();
+    let temp = dir.join("up_expired_test.bin");
+    tokio::fs::write(&temp, b"old").await.unwrap();
+    {
+        let mut q = state.incoming_queue.lock().await;
+        q.push_back(filehop_temp_lib::server::state::IncomingQueueItem {
+            payload: filehop_temp_lib::server::models::FileReceivedPayload {
+                id: "old".to_string(),
+                filename: "old.bin".to_string(),
+                temp_path: temp.to_string_lossy().to_string(),
+                size: 3,
+                source: "web".to_string(),
+                sender_ip: None,
+            },
+            created_at: filehop_temp_lib::server::state::now_secs().saturating_sub(31 * 60),
+        });
+    }
+    let removed = state.cleanup_expired_incoming().await;
+    assert_eq!(removed, 1);
+    assert!(!temp.exists(), "expired managed temp should be removed");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn clipboard_push_rejects_oversized_body_with_413() {
+    let (state, dir) = make_state();
+    enable_clipboard(&state).await;
+    let code = state.access_code.read().await.clone();
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let body = "x".repeat(filehop_temp_lib::server::state::CLIPBOARD_MAX_BODY_BYTES + 10);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/clipboard/push")
+                .header("content-type", "application/json")
+                .header("x-access-code", &code)
+                .body(Body::from(format!("{{\"text\":\"{}\"}}", body)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn clipboard_pc_rejects_oversized_body_with_413() {
+    let (state, dir) = make_state();
+    enable_clipboard(&state).await;
+    let code = state.access_code.read().await.clone();
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let body = "x".repeat(filehop_temp_lib::server::state::CLIPBOARD_MAX_BODY_BYTES + 10);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/clipboard/pc")
+                .header("content-type", "application/json")
+                .header("x-access-code", &code)
+                .body(Body::from(format!("{{\"text\":\"{}\"}}", body)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn clipboard_pull_get_without_body_works() {
+    let (state, dir) = make_state();
+    enable_clipboard(&state).await;
+    let code = state.access_code.read().await.clone();
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/clipboard/pull")
+                .header("x-access-code", &code)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn upload_rejects_when_incoming_queue_total_bytes_full_no_temp_written() {
+    let (state, dir) = make_state();
+    {
+        let mut q = state.incoming_queue.lock().await;
+        q.push_back(filehop_temp_lib::server::state::IncomingQueueItem {
+            payload: filehop_temp_lib::server::models::FileReceivedPayload {
+                id: "big".to_string(),
+                filename: "big.bin".to_string(),
+                temp_path: dir.join("dummy-big").to_string_lossy().to_string(),
+                size: filehop_temp_lib::server::state::INCOMING_QUEUE_MAX_TOTAL_BYTES as usize,
+                source: "test".to_string(),
+                sender_ip: None,
+            },
+            created_at: filehop_temp_lib::server::state::now_secs(),
+        });
+    }
+    let code = state.access_code.read().await.clone();
+    let app = filehop_temp_lib::server::create_router(state);
+    let boundary = "BOUNDARY-qbytes";
+    let body = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"x.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--{b}--\r\n",
+        b = boundary
+    );
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/upload")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={}", boundary),
+                )
+                .header("x-access-code", &code)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INSUFFICIENT_STORAGE);
+    let names = managed_temp_names(&dir).await;
+    assert!(
+        names.iter().all(|n| n.starts_with("dummy-")),
+        "no upload temp written: {:?}",
+        names
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn close_guard_state_includes_pending_pc_clipboard_decisions() {
+    let (state, dir) = make_state();
+    let (_rx, _id) = {
+        let rx = state
+            .register_pc_clipboard_decision(
+                "clip-1".to_string(),
+                "hello".to_string(),
+                "127.0.0.1".to_string(),
+                5,
+            )
+            .await;
+        let pending = state.pc_clipboard_decisions.lock().await;
+        let id = pending.keys().next().cloned().unwrap();
+        (rx, id)
+    };
+    let (has_unsaved, incoming, pending_pc, pending_pc_clipboard) = state.close_guard_state().await;
+    assert!(has_unsaved);
+    assert_eq!(incoming, 0);
+    assert_eq!(pending_pc, 0);
+    assert_eq!(pending_pc_clipboard, 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn respond_pc_transfer_late_returns_false() {
+    let (state, dir) = make_state();
+    let id = "pc-late".to_string();
+    let _rx = state.register_pc_decision(id.clone()).await;
+    assert!(state.resolve_pc_decision(&id, true).await);
+    assert!(!state.resolve_pc_decision(&id, true).await);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn respond_pc_clipboard_late_returns_false() {
+    let (state, dir) = make_state();
+    let rx = state
+        .register_pc_clipboard_decision(
+            "clip-2".to_string(),
+            "late".to_string(),
+            "127.0.0.1".to_string(),
+            4,
+        )
+        .await;
+    let id = {
+        let pending = state.pc_clipboard_decisions.lock().await;
+        pending.keys().next().cloned().unwrap()
+    };
+    assert!(state.resolve_pc_clipboard_decision(&id, true).await);
+    assert!(!state.resolve_pc_clipboard_decision(&id, false).await);
+    drop(rx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn save_discard_race_marker_is_deterministic() {
+    let (state, dir) = make_state();
+    let id = "race-id".to_string();
+    // Simulate save removed item from queue: discard arrives and marks id.
+    state.mark_incoming_discarded(&id).await;
+    assert!(state.take_discarded_incoming(&id).await);
+    assert!(!state.take_discarded_incoming(&id).await);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn discard_marker_wins_when_set_before_save_completion() {
+    let (state, dir) = make_state();
+    let src = dir.join("src.bin");
+    let dest = dir.join("dest.bin");
+    tokio::fs::write(&src, b"data").await.expect("write src");
+    tokio::fs::write(&dest, b"copied")
+        .await
+        .expect("write dest");
+
+    state.mark_incoming_discarded("race-2").await;
+    if state.take_discarded_incoming("race-2").await {
+        let _ = tokio::fs::remove_file(&dest).await;
+        let _ = tokio::fs::remove_file(&src).await;
+    }
+    assert!(!dest.exists(), "dest must be removed when discard wins");
+    assert!(!src.exists(), "temp must be removed when discard wins");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn close_guard_ack_timestamp_updates_and_stale_ack_is_detectable() {
+    let (state, dir) = make_state();
+    let payload = filehop_temp_lib::server::models::FileReceivedPayload {
+        id: "cg-ack".to_string(),
+        filename: "unsaved.bin".to_string(),
+        temp_path: dir.join("unsaved.bin").to_string_lossy().to_string(),
+        size: 1,
+        source: "phone".to_string(),
+        sender_ip: Some("127.0.0.1".to_string()),
+    };
+    tokio::fs::write(&payload.temp_path, b"x").await.unwrap();
+    state.enqueue_incoming(payload).await.unwrap();
+
+    let (has, _, _, _) = state.close_guard_state().await;
+    assert!(has);
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    state
+        .close_guard_last_ack_ms
+        .store(now_ms, std::sync::atomic::Ordering::SeqCst);
+    let last = state
+        .close_guard_last_ack_ms
+        .load(std::sync::atomic::Ordering::SeqCst);
+    assert!(now_ms.saturating_sub(last) < 5000);
+
+    let stale = now_ms.saturating_sub(6_000);
+    state
+        .close_guard_last_ack_ms
+        .store(stale, std::sync::atomic::Ordering::SeqCst);
+    let last = state
+        .close_guard_last_ack_ms
+        .load(std::sync::atomic::Ordering::SeqCst);
+    assert!(now_ms.saturating_sub(last) >= 5000);
+
+    let removed = state.discard_all_unsaved_incoming().await;
+    assert_eq!(removed, 1);
+    let (has_after, _, _, _) = state.close_guard_state().await;
+    assert!(!has_after);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn dont_save_rejects_pending_pc_clipboard_with_explicit_rejection() {
+    let (state, dir) = make_state();
+    let rx = state
+        .register_pc_clipboard_decision(
+            "clip-reject".to_string(),
+            "secret".to_string(),
+            "127.0.0.1".to_string(),
+            6,
+        )
+        .await;
+    let (has, _, _, clip) = state.close_guard_state().await;
+    assert!(has);
+    assert_eq!(clip, 1);
+
+    let rejected = state.reject_all_pending_pc_clipboard_decisions().await;
+    assert_eq!(rejected, 1);
+    let accepted = rx.await.expect("decision sent");
+    assert!(!accepted, "reject_all must send explicit false to sender");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn discovery_beacon_validation_ignores_garbage() {
+    assert!(filehop_temp_lib::parse_beacon_message("hello").is_none());
+    assert!(filehop_temp_lib::parse_beacon_message("BEACON|only-two").is_none());
+    assert!(filehop_temp_lib::parse_beacon_message("BEACON|name|not-an-ip").is_none());
+    assert!(filehop_temp_lib::parse_beacon_message("BEACON||127.0.0.1").is_none());
+    assert!(filehop_temp_lib::parse_beacon_message("BEACON|pc|127.0.0.1|extra").is_none());
+    let ok = filehop_temp_lib::parse_beacon_message("BEACON|My-PC|192.168.1.10").expect("valid");
+    assert_eq!(ok.name, "My-PC");
+    assert_eq!(ok.ip, "192.168.1.10");
+}
+
+#[test]
+fn discovery_self_exclusion_uses_active_and_local_ips() {
+    let local = vec!["10.0.0.5".to_string(), "192.168.1.2".to_string()];
+    assert!(filehop_temp_lib::is_self_discovery_ip(
+        "10.0.0.5",
+        "192.168.1.2",
+        &local
+    ));
+    assert!(filehop_temp_lib::is_self_discovery_ip(
+        "192.168.1.2",
+        "192.168.1.2",
+        &local
+    ));
+    assert!(!filehop_temp_lib::is_self_discovery_ip(
+        "192.168.1.20",
+        "192.168.1.2",
+        &local
+    ));
+}
+
+#[test]
+fn discovery_port_constant_is_unified_7433() {
+    assert_eq!(filehop_temp_lib::DISCOVERY_PORT, 7433);
 }

@@ -6,19 +6,35 @@ use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 use tokio::sync::{Mutex, RwLock, oneshot};
 
 pub const DOWNLOAD_TOKEN_TTL_SECS: u64 = 600;
 pub const PC_UPLOAD_CONFIRM_TIMEOUT_SECS: u64 = 120;
-pub const MAX_PC_UPLOAD_SIZE: usize = 4 * 1024 * 1024 * 1024;
+pub const MAX_PC_UPLOAD_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+pub const PC_PRE_CONSENT_STAGE_BYTES: usize = 8 * 1024 * 1024;
+
+pub fn pc_pre_consent_stage_bytes() -> usize {
+    std::env::var("FILEHOP_PC_PRE_CONSENT_STAGE_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(PC_PRE_CONSENT_STAGE_BYTES)
+}
 pub const CLIPBOARD_MAX_TEXT_BYTES: usize = 64 * 1024;
+pub const CLIPBOARD_MAX_BODY_BYTES: usize = 128 * 1024;
 pub const CLIPBOARD_MAX_ITEMS: usize = 30;
 pub const CLIPBOARD_MAX_TOTAL_BYTES: usize = 512 * 1024;
 pub const CLIPBOARD_RATE_LIMIT_MAX: u32 = 20;
 pub const CLIPBOARD_RATE_LIMIT_WINDOW_SECS: u64 = 60;
 pub const CLIPBOARD_DEDUP_WINDOW_SECS: u64 = 120;
+
+// Incoming queue quotas (managed temp only).
+pub const INCOMING_QUEUE_MAX_ITEMS: usize = 32;
+pub const INCOMING_QUEUE_MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const INCOMING_ITEM_TTL_SECS: u64 = 30 * 60;
 
 pub fn now_secs() -> u64 {
     SystemTime::now()
@@ -35,6 +51,7 @@ pub struct PendingIncomingDecision {
 #[derive(Clone, Debug)]
 pub struct IncomingQueueItem {
     pub payload: FileReceivedPayload,
+    pub created_at: u64,
 }
 
 fn is_virtual_interface(name: &str) -> bool {
@@ -138,6 +155,10 @@ pub struct AppState {
     pub clipboard_rate: Arc<RwLock<HashMap<String, (u32, u64)>>>,
     pub clipboard_dedup: Arc<RwLock<HashMap<String, u64>>>,
     pub pc_clipboard_decisions: Arc<Mutex<HashMap<String, PendingClipboardDecision>>>,
+    pub pc_pre_consent_stage_bytes: Arc<AtomicUsize>,
+    pub pc_confirm_timeout_secs: Arc<AtomicU64>,
+    pub discarded_incoming_ids: Arc<Mutex<std::collections::HashSet<String>>>,
+    pub close_guard_last_ack_ms: Arc<AtomicU64>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, Default)]
@@ -172,6 +193,15 @@ impl AppState {
             clipboard_rate: Arc::new(RwLock::new(HashMap::new())),
             clipboard_dedup: Arc::new(RwLock::new(HashMap::new())),
             pc_clipboard_decisions: Arc::new(Mutex::new(HashMap::new())),
+            pc_pre_consent_stage_bytes: Arc::new(AtomicUsize::new(pc_pre_consent_stage_bytes())),
+            pc_confirm_timeout_secs: Arc::new(AtomicU64::new(
+                std::env::var("FILEHOP_PC_CONFIRM_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(PC_UPLOAD_CONFIRM_TIMEOUT_SECS),
+            )),
+            discarded_incoming_ids: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            close_guard_last_ack_ms: Arc::new(AtomicU64::new(0)),
         };
         state.load_settings_from_disk();
         state.cleanup_temp_orphans_on_startup();
@@ -196,6 +226,15 @@ impl AppState {
             clipboard_rate: Arc::new(RwLock::new(HashMap::new())),
             clipboard_dedup: Arc::new(RwLock::new(HashMap::new())),
             pc_clipboard_decisions: Arc::new(Mutex::new(HashMap::new())),
+            pc_pre_consent_stage_bytes: Arc::new(AtomicUsize::new(pc_pre_consent_stage_bytes())),
+            pc_confirm_timeout_secs: Arc::new(AtomicU64::new(
+                std::env::var("FILEHOP_PC_CONFIRM_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(PC_UPLOAD_CONFIRM_TIMEOUT_SECS),
+            )),
+            discarded_incoming_ids: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            close_guard_last_ack_ms: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -400,9 +439,109 @@ impl AppState {
         code
     }
 
-    pub async fn enqueue_incoming(&self, payload: FileReceivedPayload) {
+    fn is_managed_temp_name(name: &str) -> bool {
+        name.starts_with("up_")
+            || name.starts_with("pc_")
+            || name.starts_with("dl_")
+            || name.starts_with("pcstage_")
+    }
+
+    pub async fn managed_temp_bytes(&self) -> Result<u64, String> {
+        let dir = self.temp_dir.clone();
+        let mut total = 0u64;
+        let mut rd = tokio::fs::read_dir(&dir)
+            .await
+            .map_err(|e| format!("Не удалось прочитать temp-каталог: {}", e))?;
+        while let Some(entry) = rd
+            .next_entry()
+            .await
+            .map_err(|e| format!("Не удалось прочитать temp-каталог: {}", e))?
+        {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !Self::is_managed_temp_name(name) {
+                continue;
+            }
+            let meta = match entry.metadata().await {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+        Ok(total)
+    }
+
+    pub async fn cleanup_expired_incoming(&self) -> usize {
+        let now = now_secs();
+        let expired: Vec<IncomingQueueItem> = {
+            let mut q = self.incoming_queue.lock().await;
+            let mut kept = VecDeque::with_capacity(q.len());
+            let mut expired = Vec::new();
+            while let Some(item) = q.pop_front() {
+                if now.saturating_sub(item.created_at) >= INCOMING_ITEM_TTL_SECS {
+                    expired.push(item);
+                } else {
+                    kept.push_back(item);
+                }
+            }
+            *q = kept;
+            expired
+        };
+        let count = expired.len();
+        for item in expired {
+            let temp = PathBuf::from(&item.payload.temp_path);
+            if self.is_path_in_temp_dir(&temp) {
+                let _ = tokio::fs::remove_file(&temp).await;
+            }
+        }
+        count
+    }
+
+    pub async fn reserve_incoming_item(&self, incoming_size: u64) -> Result<(), String> {
+        self.cleanup_expired_incoming().await;
+        let (count, queued_bytes) = {
+            let q = self.incoming_queue.lock().await;
+            let bytes = q.iter().map(|i| i.payload.size as u64).sum::<u64>();
+            (q.len(), bytes)
+        };
+        if count >= INCOMING_QUEUE_MAX_ITEMS {
+            return Err(format!(
+                "Очередь входящих переполнена (максимум {} файлов). Сохраните или отклоните существующие файлы.",
+                INCOMING_QUEUE_MAX_ITEMS
+            ));
+        }
+        let managed = self.managed_temp_bytes().await?;
+        let projected = managed.saturating_add(incoming_size);
+        let queued_projected = queued_bytes.saturating_add(incoming_size);
+        if queued_projected > INCOMING_QUEUE_MAX_TOTAL_BYTES
+            || projected > INCOMING_QUEUE_MAX_TOTAL_BYTES
+        {
+            return Err(format!(
+                "Недостаточно места во временной очереди FileHop (лимит {} МБ). Сохраните или отклоните существующие файлы.",
+                INCOMING_QUEUE_MAX_TOTAL_BYTES / 1024 / 1024
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn enqueue_incoming(&self, payload: FileReceivedPayload) -> Result<(), String> {
+        self.reserve_incoming_item(payload.size as u64).await?;
         let mut q = self.incoming_queue.lock().await;
-        q.push_back(IncomingQueueItem { payload });
+        if q.len() >= INCOMING_QUEUE_MAX_ITEMS {
+            return Err(format!(
+                "Очередь входящих переполнена (максимум {} файлов). Сохраните или отклоните существующие файлы.",
+                INCOMING_QUEUE_MAX_ITEMS
+            ));
+        }
+        q.push_back(IncomingQueueItem {
+            payload,
+            created_at: now_secs(),
+        });
+        Ok(())
     }
 
     pub async fn pop_incoming(&self) -> Option<FileReceivedPayload> {
@@ -444,10 +583,26 @@ impl AppState {
         !map.is_empty()
     }
 
-    pub async fn close_guard_state(&self) -> (bool, usize, usize) {
+    pub async fn close_guard_state(&self) -> (bool, usize, usize, usize) {
         let incoming = self.incoming_queue.lock().await.len();
         let pending_pc = self.pc_decisions.lock().await.len();
-        (incoming > 0 || pending_pc > 0, incoming, pending_pc)
+        let pending_pc_clipboard = self.pc_clipboard_decisions.lock().await.len();
+        (
+            incoming > 0 || pending_pc > 0 || pending_pc_clipboard > 0,
+            incoming,
+            pending_pc,
+            pending_pc_clipboard,
+        )
+    }
+
+    pub async fn mark_incoming_discarded(&self, id: &str) {
+        let mut set = self.discarded_incoming_ids.lock().await;
+        set.insert(id.to_string());
+    }
+
+    pub async fn take_discarded_incoming(&self, id: &str) -> bool {
+        let mut set = self.discarded_incoming_ids.lock().await;
+        set.remove(id)
     }
 
     pub async fn discard_all_unsaved_incoming(&self) -> usize {
@@ -512,11 +667,11 @@ impl AppState {
     ) -> Result<ClipboardItem, String> {
         let size_bytes = text.len();
         if size_bytes == 0 {
-            return Err("????? ????".to_string());
+            return Err("Пустой текст".to_string());
         }
         if size_bytes > CLIPBOARD_MAX_TEXT_BYTES {
             return Err(format!(
-                "????? ????????? ????? {} ????",
+                "Текст превышает лимит {} байт",
                 CLIPBOARD_MAX_TEXT_BYTES
             ));
         }

@@ -1,4 +1,4 @@
-﻿export interface DeviceInfo {
+export interface DeviceInfo {
   name: string;
   ip: string;
   last_seen: number;
@@ -56,12 +56,14 @@ export interface TransferCompletePayload {
 export interface CloseRequestedPayload {
   incomingCount: number;
   pendingPcCount: number;
+  pendingPcClipboardCount?: number;
 }
 
 export interface CloseGuardState {
   has_unsaved: boolean;
   incoming_count: number;
   pending_pc_count: number;
+  pending_pc_clipboard_count: number;
 }
 
 export interface ClipboardItem {

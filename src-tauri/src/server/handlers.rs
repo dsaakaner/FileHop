@@ -54,29 +54,26 @@ async fn save_file_field(
     let mut temp_path = state.temp_dir.clone();
     temp_path.push(format!("{}_{}_{}", prefix, token, filename));
 
-    let mut file = File::create(&temp_path).await.map_err(|e| {
-        eprintln!("[Upload] Не удалось создать файл: {}", e);
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Ошибка создания файла".to_string(),
-        )
-    })?;
-
+    let mut file: Option<File> = None;
     let mut written = 0usize;
+    async fn cleanup_file(file: &mut Option<File>, temp_path: &std::path::Path) {
+        if let Some(f) = file.take() {
+            drop(f);
+        }
+        let _ = tokio::fs::remove_file(temp_path).await;
+    }
     loop {
         let chunk = match field.chunk().await {
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
             Err(err) => {
-                drop(file);
-                let _ = tokio::fs::remove_file(&temp_path).await;
+                cleanup_file(&mut file, &temp_path).await;
                 return Err(multipart_error(err));
             }
         };
         written += chunk.len();
         if written > max_size {
-            drop(file);
-            let _ = tokio::fs::remove_file(&temp_path).await;
+            cleanup_file(&mut file, &temp_path).await;
             return Err((
                 StatusCode::PAYLOAD_TOO_LARGE,
                 format!(
@@ -85,9 +82,25 @@ async fn save_file_field(
                 ),
             ));
         }
-        if let Err(e) = file.write_all(&chunk).await {
-            drop(file);
-            let _ = tokio::fs::remove_file(&temp_path).await;
+        if file.is_none() {
+            let created = File::create(&temp_path).await.map_err(|e| {
+                eprintln!("[Upload] Не удалось создать файл: {}", e);
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Ошибка создания файла".to_string(),
+                )
+            })?;
+            file = Some(created);
+        }
+        let Some(f) = file.as_mut() else {
+            cleanup_file(&mut file, &temp_path).await;
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Ошибка создания файла".to_string(),
+            ));
+        };
+        if let Err(e) = f.write_all(&chunk).await {
+            cleanup_file(&mut file, &temp_path).await;
             eprintln!("[Upload] Ошибка записи: {}", e);
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -95,15 +108,18 @@ async fn save_file_field(
             ));
         }
     }
-
-    if let Err(e) = file.flush().await {
-        drop(file);
-        let _ = tokio::fs::remove_file(&temp_path).await;
+    if let Some(f) = file.as_mut()
+        && let Err(e) = f.flush().await
+    {
+        cleanup_file(&mut file, &temp_path).await;
         eprintln!("[Upload] Ошибка записи: {}", e);
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             "Ошибка записи файла".to_string(),
         ));
+    }
+    if let Some(f) = file.take() {
+        drop(f);
     }
 
     Ok((filename, temp_path, written))
@@ -170,127 +186,262 @@ pub async fn handle_pc_upload(
         .get("x-filehop-pc-upload")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-
     if version != "2" {
-        println!(
-            "[PC-to-PC] Отклонен устаревший или несовместимый клиент от {}",
-            addr.ip()
-        );
         drain_multipart(multipart).await;
-        return Err((
-            StatusCode::UPGRADE_REQUIRED,
-            "Несовместимая версия FileHop. Обновите приложение на обеих компьютерах до актуальной версии и повторите отправку."
-                .to_string(),
-        ));
+        return Err((StatusCode::UPGRADE_REQUIRED, "Несовместимая версия FileHop. Обновите приложение на обеих компьютерах до актуальной версии и повторите отправку.".to_string()));
     }
-
     let sender_name = headers
         .get("x-filehop-sender-name")
         .and_then(|v| v.to_str().ok())
         .map(|s| sanitize_filename_component(s.trim()))
         .filter(|s| !s.is_empty() && s != "unknown_file");
     let sender_ip = addr.ip().to_string();
-
-    let mut saved: Option<(String, PathBuf, usize)> = None;
-    loop {
-        let field = match multipart.next_field().await {
-            Ok(Some(field)) => field,
-            Ok(None) => break,
-            Err(err) => {
-                if let Some((_, path, _)) = saved {
-                    let _ = tokio::fs::remove_file(path).await;
-                }
-                return Err(multipart_error(err));
-            }
-        };
-        if field.name().unwrap_or("") == "file" {
-            let result = save_file_field(&state, field, "pcstage", MAX_PC_UPLOAD_SIZE).await;
-            match result {
-                Ok(r) => {
-                    if let Some((_, old_path, _)) = saved.take() {
-                        let _ = tokio::fs::remove_file(old_path).await;
-                    }
-                    saved = Some(r);
-                }
-                Err(e) => {
-                    if let Some((_, path, _)) = saved {
-                        let _ = tokio::fs::remove_file(path).await;
-                    }
-                    drain_multipart(multipart).await;
-                    return Err(e);
-                }
-            }
-        }
-    }
-
-    let Some((filename, temp_path, size)) = saved else {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Файл не был прикреплен".to_string(),
-        ));
-    };
-
     let id = format!("{:016x}", rand::random::<u64>());
-    let request = IncomingTransferRequest {
+    let mut request = IncomingTransferRequest {
         id: id.clone(),
-        filename: filename.clone(),
-        size,
+        filename: "file.bin".to_string(),
+        size: 0,
         sender_ip: sender_ip.clone(),
         sender_name,
     };
-
-    let rx = state.register_pc_decision(id.clone()).await;
-    let emitted = if let Some(h) = &state.app_handle {
-        h.emit("pc-incoming-request", request).is_ok()
-    } else {
-        false
-    };
-    if !emitted {
-        let _ = state.resolve_pc_decision(&id, false).await;
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Не удалось показать запрос на подтверждение получателю".to_string(),
-        ));
-    }
-
-    let accepted = match tokio::time::timeout(
-        std::time::Duration::from_secs(PC_UPLOAD_CONFIRM_TIMEOUT_SECS),
-        rx,
-    )
-    .await
-    {
-        Ok(Ok(v)) => v,
-        Ok(Err(_)) => false,
-        Err(_) => {
-            let _ = state.resolve_pc_decision(&id, false).await;
-            false
+    let mut rx = state.register_pc_decision(id.clone()).await;
+    let mut decision_resolved = false;
+    let mut announced = false;
+    let mut saved: Option<(String, PathBuf, usize)> = None;
+    let mut temp_path: Option<PathBuf> = None;
+    let mut file: Option<File> = None;
+    let mut written: u64 = 0;
+    async fn cleanup_pc(file: &mut Option<File>, temp_path: &Option<PathBuf>) {
+        if let Some(f) = file.take() {
+            drop(f);
         }
-    };
-
-    if !accepted {
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        return Err((
-            StatusCode::FORBIDDEN,
-            "Получатель отклонил передачу или время ожидания истекло".to_string(),
-        ));
+        if let Some(p) = temp_path {
+            let _ = tokio::fs::remove_file(p).await;
+        }
     }
-
+    while let Some(field) = multipart.next_field().await.map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Ошибка чтения multipart: {}", e),
+        )
+    })? {
+        if field.name().unwrap_or("") != "file" {
+            continue;
+        }
+        if saved.is_some() || file.is_some() || temp_path.is_some() {
+            cleanup_pc(&mut file, &temp_path).await;
+            if !decision_resolved {
+                let _ = state.resolve_pc_decision(&id, false).await;
+            }
+            drain_multipart(multipart).await;
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Можно отправить только один файл".to_string(),
+            ));
+        }
+        let original_name = field.file_name().unwrap_or("unknown_file").to_string();
+        let filename = sanitize_filename_component(&original_name);
+        request.filename = filename.clone();
+        let token = format!("{:016x}", rand::random::<u64>());
+        let mut tp = state.temp_dir.clone();
+        tp.push(format!("pcstage_{}_{}", token, filename));
+        temp_path = Some(tp.clone());
+        let mut field = field;
+        loop {
+            let chunk = match field.chunk().await {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(err) => {
+                    cleanup_pc(&mut file, &temp_path).await;
+                    if !decision_resolved {
+                        let _ = state.resolve_pc_decision(&id, false).await;
+                    }
+                    return Err(multipart_error(err));
+                }
+            };
+            let next = written.saturating_add(chunk.len() as u64);
+            if next > MAX_PC_UPLOAD_SIZE {
+                cleanup_pc(&mut file, &temp_path).await;
+                if !decision_resolved {
+                    let _ = state.resolve_pc_decision(&id, false).await;
+                }
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    format!(
+                        "Файл слишком большой. Максимальный размер: {} МБ.",
+                        MAX_PC_UPLOAD_SIZE / 1024 / 1024
+                    ),
+                ));
+            }
+            let staging_limit = state
+                .pc_pre_consent_stage_bytes
+                .load(std::sync::atomic::Ordering::Relaxed) as u64;
+            let needs_consent = written >= staging_limit || next > staging_limit;
+            if needs_consent && !decision_resolved {
+                if !announced {
+                    request.size = next as usize;
+                    let emitted = state
+                        .app_handle
+                        .as_ref()
+                        .map(|h| h.emit("pc-incoming-request", request.clone()).is_ok())
+                        .unwrap_or(false);
+                    if !emitted {
+                        cleanup_pc(&mut file, &temp_path).await;
+                        let _ = state.resolve_pc_decision(&id, false).await;
+                        return Err((StatusCode::SERVICE_UNAVAILABLE, "UI недоступен".to_string()));
+                    }
+                    announced = true;
+                }
+                let timeout_secs = state
+                    .pc_confirm_timeout_secs
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                let accepted = match tokio::time::timeout(
+                    std::time::Duration::from_secs(timeout_secs),
+                    &mut rx,
+                )
+                .await
+                {
+                    Ok(Ok(v)) => v,
+                    _ => {
+                        let _ = state.resolve_pc_decision(&id, false).await;
+                        false
+                    }
+                };
+                decision_resolved = true;
+                if !accepted {
+                    cleanup_pc(&mut file, &temp_path).await;
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        "Получатель отклонил передачу или истёк таймаут ожидания".to_string(),
+                    ));
+                }
+                if let Err(msg) = state.reserve_incoming_item(next).await {
+                    cleanup_pc(&mut file, &temp_path).await;
+                    return Err((StatusCode::INSUFFICIENT_STORAGE, msg));
+                }
+            } else if !decision_resolved && let Err(msg) = state.reserve_incoming_item(next).await {
+                cleanup_pc(&mut file, &temp_path).await;
+                return Err((StatusCode::INSUFFICIENT_STORAGE, msg));
+            }
+            if file.is_none() {
+                let created = File::create(&tp).await.map_err(|e| {
+                    eprintln!("[PC Upload] Не удалось создать файл: {}", e);
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Ошибка создания файла".to_string(),
+                    )
+                })?;
+                file = Some(created);
+            }
+            let Some(f) = file.as_mut() else {
+                cleanup_pc(&mut file, &temp_path).await;
+                if !decision_resolved {
+                    let _ = state.resolve_pc_decision(&id, false).await;
+                }
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Ошибка создания файла".to_string(),
+                ));
+            };
+            if let Err(e) = f.write_all(&chunk).await {
+                cleanup_pc(&mut file, &temp_path).await;
+                if !decision_resolved {
+                    let _ = state.resolve_pc_decision(&id, false).await;
+                }
+                eprintln!("[PC Upload] Ошибка записи: {}", e);
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Ошибка записи файла".to_string(),
+                ));
+            }
+            written = next;
+        }
+        if let Some(f) = file.as_mut()
+            && let Err(e) = f.flush().await
+        {
+            cleanup_pc(&mut file, &temp_path).await;
+            if !decision_resolved {
+                let _ = state.resolve_pc_decision(&id, false).await;
+            }
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Ошибка записи файла: {}", e),
+            ));
+        }
+        if !decision_resolved {
+            request.size = written as usize;
+            if !announced {
+                let emitted = state
+                    .app_handle
+                    .as_ref()
+                    .map(|h| h.emit("pc-incoming-request", request.clone()).is_ok())
+                    .unwrap_or(false);
+                if !emitted {
+                    cleanup_pc(&mut file, &temp_path).await;
+                    let _ = state.resolve_pc_decision(&id, false).await;
+                    return Err((StatusCode::SERVICE_UNAVAILABLE, "UI недоступен".to_string()));
+                }
+                announced = true;
+            }
+            let timeout_secs = state
+                .pc_confirm_timeout_secs
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let accepted =
+                match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), &mut rx)
+                    .await
+                {
+                    Ok(Ok(v)) => v,
+                    _ => {
+                        let _ = state.resolve_pc_decision(&id, false).await;
+                        false
+                    }
+                };
+            decision_resolved = true;
+            if !accepted {
+                cleanup_pc(&mut file, &temp_path).await;
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "Получатель отклонил передачу или истёк таймаут ожидания".to_string(),
+                ));
+            }
+            if let Err(msg) = state.reserve_incoming_item(written).await {
+                cleanup_pc(&mut file, &temp_path).await;
+                return Err((StatusCode::INSUFFICIENT_STORAGE, msg));
+            }
+        }
+        if let Some(f) = file.take() {
+            drop(f);
+        }
+        let tp = temp_path.clone().ok_or_else(|| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Временный файл потерян".to_string(),
+            )
+        })?;
+        saved = Some((filename.clone(), tp, written as usize));
+    }
+    let Some((name, temp_path, size)) = saved else {
+        if !decision_resolved {
+            let _ = state.resolve_pc_decision(&id, false).await;
+        }
+        return Err((StatusCode::BAD_REQUEST, "Файл не был получен".to_string()));
+    };
     let payload = FileReceivedPayload {
         id: format!("{:016x}", rand::random::<u64>()),
-        filename: filename.clone(),
+        filename: name.clone(),
         temp_path: temp_path.to_string_lossy().to_string(),
         size,
         source: "pc".to_string(),
         sender_ip: Some(sender_ip),
     };
-    state.enqueue_incoming(payload).await;
+    if let Err(msg) = state.enqueue_incoming(payload).await {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err((StatusCode::INSUFFICIENT_STORAGE, msg));
+    }
     if let Some(h) = &state.app_handle {
         let _ = h.emit("incoming-queue-updated", ());
     }
-
-    println!("[PC-to-PC] Файл принят получателем: {}", filename);
-    Ok((StatusCode::OK, "Файл принят получателем".to_string()))
+    Ok((StatusCode::OK, "Файл готов к подтверждению".to_string()))
 }
 
 pub async fn serve_mobile_page() -> Response {
@@ -344,28 +495,28 @@ pub async fn serve_mobile_page() -> Response {
 <body>
     <div class="page">
         <h1>FileHop Web</h1>
-        <div class="warning">????????: ???????? ???? ?? ????????? ???? (HTTP). ?????? ????? ???? ????? ? ????. ??????????? ?????? ? ?????????? ????????? ????.</div>
-        <label for="code">??? ???????</label>
+        <div class="warning">Внимание: страница открыта по незащищённому HTTP. Файлы и код доступа передаются без шифрования. Используйте только в доверенной локальной сети.</div>
+        <label for="code">Код доступа</label>
         <input type="text" maxlength="6" placeholder="000000" inputmode="numeric" id="code" autocomplete="one-time-code" />
-        <label for="file">????? ??? ????????</label>
+        <label for="file">Файлы для отправки</label>
         <input type="file" id="file" multiple onchange="onFilesSelected()" />
         <div id="sizeWarning" class="warning hidden"></div>
         <div class="actions">
-            <button id="sendBtn" class="btn-primary" onclick="startUpload()">????????? ?? ??</button>
-            <button id="cancelBtn" class="btn-secondary hidden" onclick="cancelUpload()">????????</button>
+            <button id="sendBtn" class="btn-primary" onclick="startUpload()">Отправить на ПК</button>
+            <button id="cancelBtn" class="btn-secondary hidden" onclick="cancelUpload()">Отменить</button>
         </div>
         <div id="progressTrack" class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
         <div id="status"></div>
         <div id="overall" class="overall hidden"></div>
         <div id="fileList" class="file-list"></div>
         <hr style="margin:20px 0;border:none;border-top:1px solid #e4e4e7;">
-        <h2 style="font-size:1.2rem;margin:0 0 8px;">????? ?????? (?????? ??? ????????? ?? ??)</h2>
-        <div class="warning">????? ?????????? ?? ????????? ???? ??? ??????????. ???????? ? ????????? ??????????? ?????? ?? ??????? ??????. ?????????????? ?????? ?????? ?? ???? ???????? ?? ????????????.</div>
-        <label for="clipText">????? ??? ???????? ?? ??</label>
+        <h2 style="font-size:1.2rem;margin:0 0 8px;">Общий буфер (телефон или компьютер на ПК)</h2>
+        <div class="warning">Буфер работает по локальной сети без шифрования. Отправляйте и получайте чувствительные данные по одному только в доверенной сети.</div>
+        <label for="clipText">Текст для отправки на ПК</label>
         <textarea id="clipText" rows="4" style="width:100%;max-width:100%;padding:10px;border:1px solid #d4d4d8;border-radius:8px;font:inherit;"></textarea>
         <div class="actions">
-            <button id="clipSendBtn" class="btn-primary" onclick="sendClipboard()">????????? ????? ?? ??</button>
-            <button id="clipPullBtn" class="btn-secondary" onclick="pullClipboard()">???????? ????? ? ??</button>
+            <button id="clipSendBtn" class="btn-primary" onclick="sendClipboard()">Отправить текст на ПК</button>
+            <button id="clipPullBtn" class="btn-secondary" onclick="pullClipboard()">Получить текст с ПК</button>
         </div>
         <div id="clipStatus" style="margin-top:8px;font-size:0.9rem;overflow-wrap:anywhere;"></div>
         <div id="clipList" class="file-list"></div>
@@ -396,11 +547,11 @@ pub async fn serve_mobile_page() -> Response {
         }
 
         function stateLabel(state) {
-            if (state === 'pending') return '????????';
-            if (state === 'sending') return '????????';
-            if (state === 'sent') return '??????????';
-            if (state === 'error') return '??????';
-            if (state === 'cancelled') return '????????';
+            if (state === 'pending') return 'Ожидание';
+            if (state === 'sending') return 'Отправка';
+            if (state === 'sent') return 'Отправлено';
+            if (state === 'error') return 'Ошибка';
+            if (state === 'cancelled') return 'Отменено';
             return state;
         }
 
@@ -434,9 +585,9 @@ pub async fn serve_mobile_page() -> Response {
             const errors = queue.filter(i => i.state === 'error').length;
             const cancelled = queue.filter(i => i.state === 'cancelled').length;
             const total = queue.length;
-            let text = '?????: ' + sent + ' ?? ' + total + ' ??????????';
-            if (errors) text += ', ??????: ' + errors;
-            if (cancelled) text += ', ????????: ' + cancelled;
+            let text = 'Готово: ' + sent + ' из ' + total + ' отправлено';
+            if (errors) text += ', ошибок: ' + errors;
+            if (cancelled) text += ', отменено: ' + cancelled;
             el.textContent = text;
             el.classList.remove('hidden');
         }
@@ -466,7 +617,7 @@ pub async fn serve_mobile_page() -> Response {
             const warn = document.getElementById('sizeWarning');
             const tooBig = files.filter(f => f.size > MAX_UPLOAD_BYTES);
             if (tooBig.length > 0) {
-                warn.textContent = '????? ?????? ' + Math.round(MAX_UPLOAD_BYTES / 1048576) + ' ?? ????? ????????? ????????: ' + tooBig.map(f => f.name).join(', ');
+                warn.textContent = 'Файлы больше ' + Math.round(MAX_UPLOAD_BYTES / 1048576) + ' МБ будут отклонены сервером: ' + tooBig.map(f => f.name).join(', ');
                 warn.classList.remove('hidden');
             } else {
                 warn.classList.add('hidden');
@@ -476,7 +627,7 @@ pub async fn serve_mobile_page() -> Response {
         function cancelUpload() {
             if (!sending) return;
             cancelRequested = true;
-            setStatus('??????...', 'info');
+            setStatus('Отмена...', 'info');
             if (activeXhr && !activeCompleted) {
                 try { activeXhr.abort(); } catch (_) {}
             }
@@ -493,16 +644,16 @@ pub async fn serve_mobile_page() -> Response {
             const cancelled = queue.filter(i => i.state === 'cancelled').length;
             const total = queue.length;
             if (cancelRequested) {
-                setStatus('???????? ?????????????. ?????????? ' + sent + ' ?? ' + total + '.', 'info');
+                setStatus('Отмена запрошена. Отправлено ' + sent + ' из ' + total + '.', 'info');
                 return;
             }
             if (errors.length === 0) {
-                setStatus(total === 1 ? '???? ???????.' : '??? ????? ?????????? (' + sent + ' ?? ' + total + ').', 'success');
+                setStatus(total === 1 ? 'Файл отправлен.' : 'Все файлы отправлены (' + sent + ' из ' + total + ').', 'success');
                 document.getElementById('file').value = '';
             } else if (sent > 0) {
-                setStatus('?????????? ' + sent + ' ?? ' + total + '. ??????: ' + errors.length + '.', 'error');
+                setStatus('Отправлено ' + sent + ' из ' + total + '. Ошибок: ' + errors.length + '.', 'error');
             } else {
-                setStatus('?? ??????? ????????? ?????. ??????: ' + errors.length + '.', 'error');
+                setStatus('Не удалось отправить файлы. Ошибок: ' + errors.length + '.', 'error');
             }
         }
 
@@ -530,7 +681,7 @@ pub async fn serve_mobile_page() -> Response {
             activeCompleted = false;
             renderList();
             renderOverall();
-            setStatus('???????? ????? ' + (next + 1) + ' ?? ' + queue.length + ': ' + item.file.name, 'info');
+            setStatus('Отправка файла ' + (next + 1) + ' из ' + queue.length + ': ' + item.file.name, 'info');
             document.getElementById('progressFill').style.width = '0%';
             document.getElementById('progressTrack').classList.remove('indeterminate');
 
@@ -545,7 +696,7 @@ pub async fn serve_mobile_page() -> Response {
                 if (event.lengthComputable && event.total > 0) {
                     const percent = Math.min(100, Math.floor(event.loaded * 100 / event.total));
                     document.getElementById('progressFill').style.width = percent + '%';
-                    setStatus('???????? ????? ' + (next + 1) + ' ?? ' + queue.length + ': ' + item.file.name + ' (' + percent + '%)', 'info');
+                    setStatus('Отправка файла ' + (next + 1) + ' из ' + queue.length + ': ' + item.file.name + ' (' + pct + '%)', 'info');
                 } else {
                     document.getElementById('progressTrack').classList.add('indeterminate');
                 }
@@ -558,27 +709,26 @@ pub async fn serve_mobile_page() -> Response {
                     item.message = '';
                 } else {
                     item.state = 'error';
-                    item.message = xhr.responseText || ('HTTP ' + xhr.status);
+                    const raw = xhr.responseText || ''; if (xhr.status === 413) item.message = 'Файл слишком большой или превышен лимит запроса (413).'; else if (xhr.status === 507) item.message = 'Недостаточно места во временной очереди FileHop (507). Сохраните или отклоните файлы на ПК.'; else if (xhr.status === 429) item.message = 'Слишком много попыток, попробуйте позже (429).'; else if (xhr.status === 401 || xhr.status === 403) item.message = raw || 'Неверный код доступа.'; else item.message = raw || ('HTTP ' + xhr.status);
                 }
                 renderList();
                 renderOverall();
                 sendNext(code);
             };
-            xhr.onerror = function () {
+                        xhr.onerror = function () {
                 if (activeCompleted) return;
+                activeCompleted = true;
                 item.state = 'error';
-                item.message = '?????? ????';
+                item.message = 'Ошибка сети при отправке файла';
                 renderList();
                 renderOverall();
                 sendNext(code);
             };
-            xhr.onabort = function () {
-                if (activeCompleted) {
-                    sendNext(code);
-                    return;
-                }
+                        xhr.onabort = function () {
+                if (activeCompleted) { sendNext(code); return; }
+                activeCompleted = true;
                 item.state = 'cancelled';
-                item.message = '???????? ?????????????';
+                item.message = 'Отправка отменена';
                 for (let i = 0; i < queue.length; i++) {
                     if (queue[i].state === 'pending') {
                         queue[i].state = 'cancelled';
@@ -597,8 +747,8 @@ pub async fn serve_mobile_page() -> Response {
             if (sending) return;
             const code = document.getElementById('code').value.trim();
             const files = Array.from(document.getElementById('file').files || []);
-            if (!/^\d{6}$/.test(code)) { setStatus('??????? 6-??????? ??? ???????.', 'error'); return; }
-            if (files.length === 0) { setStatus('???????? ???? ?? ???? ????.', 'error'); return; }
+            if (!/^\d{6}$/.test(code)) { setStatus('Введите 6-значный код доступа.', 'error'); return; }
+            if (files.length === 0) { setStatus('Выберите хотя бы один файл.', 'error'); return; }
             if (queue.length !== files.length) onFilesSelected();
             for (let i = 0; i < queue.length; i++) { queue[i].state = 'pending'; queue[i].message = ''; }
             cancelRequested = false;
@@ -617,15 +767,15 @@ pub async fn serve_mobile_page() -> Response {
         }
         function getCode() {
             const code = document.getElementById('code').value.trim();
-            if (!/^\d{6}$/.test(code)) { setClipStatus('??????? 6-??????? ??? ???????.', 'error'); return null; }
+            if (!/^\d{6}$/.test(code)) { setClipStatus('Введите 6-значный код доступа.', 'error'); return null; }
             return code;
         }
         async function sendClipboard() {
             const code = getCode();
             if (!code) return;
             const text = document.getElementById('clipText').value;
-            if (!text) { setClipStatus('??????? ?????.', 'error'); return; }
-            setClipStatus('???????? ??????...', 'info');
+            if (!text) { setClipStatus('Введите текст.', 'error'); return; }
+            setClipStatus('Отправка текста...', 'info');
             try {
                 const resp = await fetch('/clipboard/push', {
                     method: 'POST',
@@ -633,12 +783,12 @@ pub async fn serve_mobile_page() -> Response {
                     body: JSON.stringify({ text })
                 });
                 const data = await resp.json().catch(() => ({}));
-                if (!resp.ok) { setClipStatus(data && data.message ? String(data.message) : ('??????: ' + resp.status), 'error'); return; }
-                if (data.duplicate) setClipStatus('????? ??? ???? ? ???????.', 'info');
-                else setClipStatus('????? ????????? ?? ??.', 'success');
+                if (!resp.ok) { setClipStatus(data && data.message ? String(data.message) : ('Ошибка: ' + resp.status), 'error'); return; }
+                if (data.duplicate) setClipStatus('Текст уже был в буфере.', 'info');
+                else setClipStatus('Текст отправлен на ПК.', 'success');
                 document.getElementById('clipText').value = '';
             } catch (_) {
-                setClipStatus('?????? ???? ??? ???????? ??????.', 'error');
+                setClipStatus('Ошибка сети при отправке текста.', 'error');
             }
         }
         function renderClipItems(items) {
@@ -663,7 +813,7 @@ pub async fn serve_mobile_page() -> Response {
                 const btn = document.createElement('button');
                 btn.className = 'btn-secondary';
                 btn.style.marginTop = '8px';
-                btn.textContent = '??????????';
+                btn.textContent = 'Скопировать';
                 btn.onclick = async () => {
                     try {
                         if (navigator.clipboard && window.isSecureContext) {
@@ -671,9 +821,9 @@ pub async fn serve_mobile_page() -> Response {
                         } else {
                             pre.focus(); pre.select(); document.execCommand('copy');
                         }
-                        setClipStatus('????? ??????????.', 'success');
+                        setClipStatus('Текст скопирован.', 'success');
                     } catch (_) {
-                        setClipStatus('?? ??????? ???????????. ???????? ????? ???????.', 'error');
+                        setClipStatus('Не удалось скопировать. Скопируйте текст вручную.', 'error');
                     }
                 };
                 row.appendChild(meta);
@@ -685,16 +835,16 @@ pub async fn serve_mobile_page() -> Response {
         async function pullClipboard() {
             const code = getCode();
             if (!code) return;
-            setClipStatus('???????? ?????...', 'info');
+            setClipStatus('Получение текста...', 'info');
             try {
                 const resp = await fetch('/clipboard/pull', { headers: { 'X-Access-Code': code } });
                 const data = await resp.json().catch(() => ({}));
-                if (!resp.ok) { setClipStatus('??????: ' + resp.status, 'error'); return; }
+                if (!resp.ok) { setClipStatus('Ошибка: ' + resp.status, 'error'); return; }
                 const items = Array.isArray(data.items) ? data.items : [];
                 renderClipItems(items);
-                setClipStatus(items.length ? ('???????? ?????????: ' + items.length) : '??? ????????? ?????????.', items.length ? 'success' : 'info');
+                setClipStatus(items.length ? ('Получено записей: ' + items.length) : 'Нет доступных записей.', items.length ? 'success' : 'info');
             } catch (_) {
-                setClipStatus('?????? ???? ??? ????????? ??????.', 'error');
+                setClipStatus('Ошибка сети при получении текста.', 'error');
             }
         }
     </script>
@@ -847,11 +997,14 @@ pub async fn handle_upload(
             source: "phone".to_string(),
             sender_ip: Some(addr.ip().to_string()),
         };
-        state.enqueue_incoming(payload).await;
+        if let Err(msg) = state.enqueue_incoming(payload).await {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            return Err((StatusCode::INSUFFICIENT_STORAGE, msg));
+        }
         if let Some(h) = &state.app_handle {
             let _ = h.emit("incoming-queue-updated", ());
         }
-        println!("[Upload] Файл получен и ждет сохранения: {}", filename);
+        println!("[Upload] Файл получен и ждёт подтверждения: {}", filename);
         return Ok((StatusCode::OK, "Файл получен".to_string()));
     }
 
@@ -869,10 +1022,7 @@ pub async fn handle_clipboard_push(
     Json(payload): Json<ClipboardPushRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if !state.clipboard_enabled().await {
-        return Err(clipboard_err(
-            StatusCode::FORBIDDEN,
-            "????????????? ?????? ?????????",
-        ));
+        return Err(clipboard_err(StatusCode::FORBIDDEN, "Неверный код доступа"));
     }
     let header_code = headers
         .get("x-access-code")
@@ -885,16 +1035,16 @@ pub async fn handle_clipboard_push(
         if !state.check_rate_limit(&ip).await {
             return Err(clipboard_err(
                 StatusCode::TOO_MANY_REQUESTS,
-                "??????? ????? ???????? ??????",
+                "Слишком много попыток. Попробуйте позже",
             ));
         }
-        return Err(clipboard_err(StatusCode::UNAUTHORIZED, "???????? ???"));
+        return Err(clipboard_err(StatusCode::UNAUTHORIZED, "Неверный код"));
     }
     let ip = addr.ip().to_string();
     if !state.clipboard_check_rate(&format!("push:{ip}")).await {
         return Err(clipboard_err(
             StatusCode::TOO_MANY_REQUESTS,
-            "??????? ????? ???????? ??????",
+            "Слишком много попыток. Попробуйте позже",
         ));
     }
     let size = payload.text.len();
@@ -902,7 +1052,7 @@ pub async fn handle_clipboard_push(
         return Err(clipboard_err(
             StatusCode::PAYLOAD_TOO_LARGE,
             &format!(
-                "???????????? ?????? ?????? (????. {} ????)",
+                "Превышен лимит текста (макс. {} КБ)",
                 CLIPBOARD_MAX_TEXT_BYTES
             ),
         ));
@@ -922,7 +1072,7 @@ pub async fn handle_clipboard_push(
         }))),
         Err(_) => Err(clipboard_err(
             StatusCode::BAD_REQUEST,
-            "?? ??????? ????????? ?????",
+            "Не удалось прочитать текст",
         )),
     }
 }
@@ -933,10 +1083,7 @@ pub async fn handle_clipboard_pull(
     headers: HeaderMap,
 ) -> Result<Json<ClipboardPullResponse>, (StatusCode, Json<serde_json::Value>)> {
     if !state.clipboard_enabled().await {
-        return Err(clipboard_err(
-            StatusCode::FORBIDDEN,
-            "????????????? ?????? ?????????",
-        ));
+        return Err(clipboard_err(StatusCode::FORBIDDEN, "Неверный код доступа"));
     }
     let header_code = headers
         .get("x-access-code")
@@ -949,16 +1096,16 @@ pub async fn handle_clipboard_pull(
         if !state.check_rate_limit(&ip).await {
             return Err(clipboard_err(
                 StatusCode::TOO_MANY_REQUESTS,
-                "??????? ????? ???????? ??????",
+                "Слишком много попыток. Попробуйте позже",
             ));
         }
-        return Err(clipboard_err(StatusCode::UNAUTHORIZED, "???????? ???"));
+        return Err(clipboard_err(StatusCode::UNAUTHORIZED, "Неверный код"));
     }
     let ip = addr.ip().to_string();
     if !state.clipboard_check_rate(&format!("pull:{ip}")).await {
         return Err(clipboard_err(
             StatusCode::TOO_MANY_REQUESTS,
-            "??????? ????? ???????? ??????",
+            "Слишком много попыток. Попробуйте позже",
         ));
     }
     Ok(Json(ClipboardPullResponse {
@@ -973,10 +1120,7 @@ pub async fn handle_clipboard_pc(
     Json(payload): Json<ClipboardPushRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if !state.clipboard_enabled().await {
-        return Err(clipboard_err(
-            StatusCode::FORBIDDEN,
-            "????????????? ?????? ?????????",
-        ));
+        return Err(clipboard_err(StatusCode::FORBIDDEN, "Неверный код доступа"));
     }
     let is_v2 = headers
         .get("x-filehop-clipboard")
@@ -986,14 +1130,14 @@ pub async fn handle_clipboard_pc(
     if !is_v2 {
         return Err(clipboard_err(
             StatusCode::UPGRADE_REQUIRED,
-            "????????? ??????????? FileHop ? ?????????? ?????? ??????",
+            "Обновите приложение FileHop на отправляющем устройстве",
         ));
     }
     let ip = addr.ip().to_string();
     if !state.clipboard_check_rate(&format!("pc:{ip}")).await {
         return Err(clipboard_err(
             StatusCode::TOO_MANY_REQUESTS,
-            "??????? ????? ???????? ??????",
+            "Слишком много попыток. Попробуйте позже",
         ));
     }
     let size = payload.text.len();
@@ -1001,7 +1145,7 @@ pub async fn handle_clipboard_pc(
         return Err(clipboard_err(
             StatusCode::PAYLOAD_TOO_LARGE,
             &format!(
-                "???????????? ?????? ?????? (????. {} ????)",
+                "Превышен лимит текста (макс. {} КБ)",
                 CLIPBOARD_MAX_TEXT_BYTES
             ),
         ));
@@ -1032,7 +1176,7 @@ pub async fn handle_clipboard_pc(
         let _ = state.resolve_pc_clipboard_decision(&id, false).await;
         return Err(clipboard_err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "?????????? ??????????",
+            "Неизвестное устройство",
         ));
     }
     let accepted = match tokio::time::timeout(
@@ -1050,7 +1194,7 @@ pub async fn handle_clipboard_pc(
     if !accepted {
         return Err(clipboard_err(
             StatusCode::FORBIDDEN,
-            "?????????? ???????? ?????",
+            "Получатель отклонил текст",
         ));
     }
     Ok(Json(serde_json::json!({"ok": true})))

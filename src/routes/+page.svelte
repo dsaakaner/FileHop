@@ -42,8 +42,12 @@
     let closeDialogOpen = false;
     let closeDialogIncoming = 0;
     let closeDialogPendingPc = 0;
+    let closeDialogPendingPcClipboard = 0;
     let closeDialogBusy = false;
     let closeDialogStatus = '';
+    async function ackCloseGuard() {
+        try { await invoke('ack_close_guard'); } catch (_) {}
+    }
     let clipboardHistory: ClipboardItem[] = [];
     let clipboardText = '';
     let clipboardStatus = '';
@@ -149,13 +153,6 @@
                 if (ip) localIp = ip;
             } catch { /* ignore */ }
 
-            if ((!localIp || localIp === '...' || localIp === '127.0.0.1')) {
-                try {
-                    const res = await fetch('http://127.0.0.1:7431/api/status');
-                    const data = await res.json() as StatusResponse;
-                    if (data.local_ip) localIp = data.local_ip;
-                } catch { /* ignore */ }
-            }
         }
 
         if (serverOk && qrCode !== '---' && localIp && localIp !== '127.0.0.1') {
@@ -259,8 +256,9 @@
 
     async function handleCloseSaveAll() {
         if (closeDialogBusy) return;
+        await ackCloseGuard();
         closeDialogBusy = true;
-        closeDialogStatus = '????????? ?????...';
+        closeDialogStatus = 'Сохраняю входящие файлы...';
         try {
             while (true) {
                 await refreshIncomingQueueNow();
@@ -270,41 +268,49 @@
                 const name = item.filename || 'file';
                 const dot = name.lastIndexOf('.');
                 const ext = dot > 0 && dot < name.length - 1 ? name.slice(dot + 1) : undefined;
+                await ackCloseGuard();
                 const dest = await save({ defaultPath: name, filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : undefined });
+                await ackCloseGuard();
                 if (!dest) {
-                    closeDialogStatus = '?????????? ????????. ????????????? ????? ???????? ? ???????.';
+                    closeDialogStatus = 'Сохранение пропущено. Несохранённые файлы остались в очереди.';
                     await refreshIncomingQueueNow();
                     const guard = await invoke<CloseGuardState>('get_close_guard_state');
                     closeDialogIncoming = guard.incoming_count;
                     closeDialogPendingPc = guard.pending_pc_count;
+                    closeDialogPendingPcClipboard = guard.pending_pc_clipboard_count;
                     closeDialogBusy = false;
                     return;
                 }
+                closeDialogStatus = 'Сохраняю: ' + name;
+                await ackCloseGuard();
                 await invoke('save_incoming_file', { id: item.id, destPath: dest });
-                showToast('???? ????????', 'success');
+                await ackCloseGuard();
+                showToast('Файл сохранён', 'success');
             }
             await refreshIncomingQueueNow();
             const guard = await invoke<CloseGuardState>('get_close_guard_state');
             closeDialogIncoming = guard.incoming_count;
             closeDialogPendingPc = guard.pending_pc_count;
+            closeDialogPendingPcClipboard = guard.pending_pc_clipboard_count;
             if (guard.has_unsaved) {
-                closeDialogStatus = '???????? ????????????? ????????. ???????? ????????.';
+                closeDialogStatus = 'Остались несохранённые файлы или ожидающие подтверждения. Закрытие отменено.';
                 closeDialogBusy = false;
                 return;
             }
-            closeDialogStatus = '????????? ??????????...';
+            closeDialogStatus = 'Закрываю...';
             await invoke('allow_window_close');
         } catch (e) {
             console.error('Close save error:', e);
-            closeDialogStatus = '?????? ??????????: ' + String(e);
+            closeDialogStatus = 'Ошибка сохранения: ' + String(e);
             closeDialogBusy = false;
         }
     }
 
     async function handleCloseDiscardAll() {
         if (closeDialogBusy) return;
+        await ackCloseGuard();
         closeDialogBusy = true;
-        closeDialogStatus = '????????? ??? ??????????...';
+        closeDialogStatus = 'Отклоняю несохранённые файлы и ожидающие передачи...';
         try {
             await invoke('discard_unsaved_and_close');
         } catch (e) {
@@ -313,8 +319,9 @@
         }
     }
 
-    function handleCloseCancel() {
+    async function handleCloseCancel() {
         if (closeDialogBusy) return;
+        await ackCloseGuard();
         closeDialogOpen = false;
         closeDialogStatus = '';
     }
@@ -329,7 +336,7 @@
         if (settings.clipboard_warning_ack) {
             try {
                 settings = await invoke<AppSettings>('set_clipboard_sync_enabled', { enabled: true, ackWarning: true });
-                clipboardStatus = '????????????? ?????? ????????.';
+                clipboardStatus = 'Синхронизация буфера отключена.';
                 await refreshClipboardHistory();
             } catch (e) { clipboardStatus = String(e); }
             return;
@@ -342,7 +349,7 @@
         try {
             settings = await invoke<AppSettings>('set_clipboard_sync_enabled', { enabled: true, ackWarning: true });
             clipboardWarningOpen = false;
-            clipboardStatus = '????????????? ?????? ????????.';
+            clipboardStatus = 'Синхронизация буфера отключена.';
             await refreshClipboardHistory();
         } catch (e) { clipboardStatus = String(e); }
         finally { clipboardBusy = false; }
@@ -353,7 +360,7 @@
         clipboardBusy = true;
         try {
             settings = await invoke<AppSettings>('set_clipboard_sync_enabled', { enabled: false, ackWarning: false });
-            clipboardStatus = '????????????? ?????? ?????????.';
+            clipboardStatus = 'Синхронизация буфера отключена.';
         } catch (e) { clipboardStatus = String(e); }
         finally { clipboardBusy = false; }
     }
@@ -363,19 +370,19 @@
         try {
             await invoke('clear_clipboard_history');
             clipboardHistory = [];
-            clipboardStatus = '??????? ?????? ???????.';
+            clipboardStatus = 'История буфера очищена.';
         } catch (e) { clipboardStatus = String(e); }
         finally { clipboardBusy = false; }
     }
 
     async function pushClipboardTextDesktop() {
         const text = clipboardText;
-        if (!text) { clipboardStatus = '??????? ????? ??? ????????.'; return; }
+        if (!text) { clipboardStatus = 'Введите текст для отправки.'; return; }
         clipboardBusy = true;
         try {
             await invoke('push_clipboard_text', { text });
             clipboardText = '';
-            clipboardStatus = '????? ???????? ? ??????? ??????.';
+            clipboardStatus = 'Текст добавлен в локальный буфер.';
             await refreshClipboardHistory();
         } catch (e) { clipboardStatus = String(e); }
         finally { clipboardBusy = false; }
@@ -387,17 +394,17 @@
             else {
                 const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
             }
-            clipboardStatus = '????? ??????????.';
-        } catch (_) { clipboardStatus = '?? ??????? ???????????. ???????? ????? ???????.'; }
+            clipboardStatus = 'Текст скопирован.';
+        } catch (_) { clipboardStatus = 'Не удалось скопировать. Выделите текст вручную.'; }
     }
 
     async function sendClipboardToPc() {
-        if (!clipboardTargetIp) { clipboardStatus = '???????? ??????????.'; return; }
-        if (!clipboardText) { clipboardStatus = '??????? ????? ??? ????????.'; return; }
+        if (!clipboardTargetIp) { clipboardStatus = 'Выберите получателя.'; return; }
+        if (!clipboardText) { clipboardStatus = 'Введите текст для отправки.'; return; }
         clipboardBusy = true;
         try {
             await invoke('send_clipboard_to_device', { targetIp: clipboardTargetIp, text: clipboardText });
-            clipboardStatus = '????? ????????? ?? ??????????.';
+            clipboardStatus = 'Текст Отправить на ПКОтклонить.';
             clipboardText = '';
             await refreshClipboardHistory();
         } catch (e) { clipboardStatus = String(e); }
@@ -406,9 +413,14 @@
 
     async function respondPcClipboard(id: string, accepted: boolean) {
         try {
-            await invoke('respond_pc_clipboard', { id, accepted });
+            const applied = await invoke<boolean>('respond_pc_clipboard', { id, accepted });
             pcClipboardRequests = pcClipboardRequests.filter(r => r.id !== id);
-            if (accepted) { await refreshClipboardHistory(); clipboardStatus = '????? ??????.'; }
+            if (applied) {
+                if (accepted) { await refreshClipboardHistory(); clipboardStatus = 'Текст принят.'; }
+                else { clipboardStatus = 'Текст отклонён.'; }
+            } else {
+                clipboardStatus = 'Ответ уже не актуален: запрос завершился таймаутом или был обработан.';
+            }
         } catch (e) { clipboardStatus = String(e); }
     }
 
@@ -453,11 +465,15 @@
 
     async function respondPcRequest(id: string, accepted: boolean) {
         try {
-            await invoke<boolean>('respond_pc_transfer', { id, accepted });
+            const applied = await invoke<boolean>('respond_pc_transfer', { id, accepted });
             pcRequests = pcRequests.filter((r) => r.id !== id);
-            showToast(accepted ? 'Передача принята' : 'Передача отклонена', accepted ? 'success' : 'info');
+            if (applied) {
+                showToast(accepted ? 'Передача принята' : 'Передача отклонена', accepted ? 'success' : 'info');
+            } else {
+                showToast('Ответ уже не актуален: передача завершилась таймаутом или была обработана', 'info');
+            }
         } catch {
-            showToast('Не удалось отправить ответ', 'error');
+            showToast('Не удалось отправить ответ на передачу', 'error');
         }
     }
 
@@ -515,16 +531,18 @@
                 if (disposed) return;
                 closeDialogIncoming = event.payload?.incomingCount ?? 0;
                 closeDialogPendingPc = event.payload?.pendingPcCount ?? 0;
+                closeDialogPendingPcClipboard = event.payload?.pendingPcClipboardCount ?? 0;
                 closeDialogStatus = '';
                 closeDialogBusy = false;
                 closeDialogOpen = true;
+                await ackCloseGuard();
                 await refreshIncomingQueueNow();
             });
 
             unlistenPcClipboard = await listen<ClipboardPcIncomingRequest>('pc-clipboard-request', (event) => {
                 if (disposed) return;
                 pcClipboardRequests = [...pcClipboardRequests, event.payload];
-                showToast('??????? ???????? ?????', 'info');
+                showToast('Запрос буфера отклонён', 'info');
             });
         })();
 
@@ -683,44 +701,44 @@
             </div>
                 {:else if activeTab === 'settings'}
             <div class="panel" in:fade={{ duration: 200 }}>
-                <h2>????????? ??????????</h2>
-                <div class="form-group"><label for="themeSelect">???? ??????????</label><select id="themeSelect" bind:value={theme} class="input-field"><option value="system">?????????</option><option value="light">???????</option><option value="dark">??????</option></select></div>
-                <div class="form-group"><label for="manualIp">?????? IP-?????</label><input id="manualIp" type="text" bind:value={manualIp} placeholder="192.168.1.100" class="input-field" /><span class="hint">???????? ?????? ??? ??????????????? (????????? VPN/WSL)</span>{#if settingsError}<p class="settings-error">{settingsError}</p>{/if}</div>
-                <p class="auto-save-hint">????????? ??????????? ?????????????</p>
+                <h2>Настройки</h2>
+                <div class="form-group"><label for="themeSelect">Тема интерфейса</label><select id="themeSelect" bind:value={theme} class="input-field"><option value="system">Системная</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select></div>
+                <div class="form-group"><label for="manualIp">Ручной IP-адрес</label><input id="manualIp" type="text" bind:value={manualIp} placeholder="192.168.1.100" class="input-field" /><span class="hint">Используйте, если устройство не находится автоматически (VPN/WSL)</span></div>
+                <p class="auto-save-hint">Настройки сохраняются автоматически</p>
 
                 <div class="clipboard-card">
                     <div class="clipboard-head">
-                        <h3>????? ??????</h3>
+                        <h3>Буфер обмена</h3>
                         {#if settings?.clipboard_sync_enabled}
-                            <span class="clipboard-indicator on">????????</span>
+                            <span class="clipboard-indicator on">Включён</span>
                         {:else}
-                            <span class="clipboard-indicator">?????????</span>
+                            <span class="clipboard-indicator">Выключен</span>
                         {/if}
                     </div>
-                    <p class="hint">?? ????????? ?????????. ????? ?????????? ?? ????????? ???? HTTP ?????? ?? ?????? ????????. ??????? ???????? ?????? ? ?????? ? ????????? ??? ???????????. ????? ??????: 64 ??.</p>
+                    <p class="hint">Передаёт только текст по локальной сети без шифрования. Включайте только в доверенной сети.</p>
                     <div class="notif-actions row">
                         {#if settings?.clipboard_sync_enabled}
-                            <button class="btn-secondary" on:click={disableClipboard} disabled={clipboardBusy}>?????????</button>
+                            <button class="btn-secondary" on:click={disableClipboard} disabled={clipboardBusy}>Выключить</button>
                         {:else}
-                            <button class="btn-primary" on:click={requestEnableClipboard} disabled={clipboardBusy}>????????</button>
+                            <button class="btn-primary" on:click={requestEnableClipboard} disabled={clipboardBusy}>Включить</button>
                         {/if}
-                        <button class="btn-secondary" on:click={clearClipboardHistory} disabled={clipboardBusy}>???????? ???????</button>
+                        <button class="btn-secondary" on:click={clearClipboardHistory} disabled={clipboardBusy}>Очистить историю</button>
                     </div>
 
                     {#if settings?.clipboard_sync_enabled}
                         <div class="form-group" style="margin-top:1rem;">
-                            <label for="clipboardText">?????</label>
-                            <textarea id="clipboardText" class="input-field" rows="4" bind:value={clipboardText} placeholder="??????? ????? ??? ???????? ??? ?????????? ? ???????"></textarea>
+                            <label for="clipboardText">Текст</label>
+                            <textarea id="clipboardText" class="input-field" rows="4" bind:value={clipboardText} placeholder="Введите текст для отправки..."></textarea>
                         </div>
                         <div class="notif-actions row">
-                            <button class="btn-primary" on:click={pushClipboardTextDesktop} disabled={clipboardBusy}>????????? ? ???????</button>
-                            <button class="btn-secondary" on:click={sendClipboardToPc} disabled={clipboardBusy || devices.length === 0}>????????? ?? ??</button>
+                            <button class="btn-primary" on:click={pushClipboardTextDesktop} disabled={clipboardBusy}>Добавить в историю</button>
+                            <button class="btn-secondary" on:click={sendClipboardToPc} disabled={clipboardBusy || devices.length === 0}>Отправить на ПК</button>
                         </div>
                         {#if devices.length > 0}
                             <div class="form-group" style="margin-top:0.75rem;">
-                                <label for="clipboardTarget">?????????? ??? ??-??</label>
+                                <label for="clipboardTarget">Получатель для ПК-ПК</label>
                                 <select id="clipboardTarget" class="input-field" bind:value={clipboardTargetIp}>
-                                    <option value="">???????? ??????????</option>
+                                    <option value="">Выберите устройство</option>
                                     {#each devices as d (d.ip)}<option value={d.ip}>{d.name} ({d.ip})</option>{/each}
                                 </select>
                             </div>
@@ -735,7 +753,7 @@
                                 <div class="clipboard-item">
                                     <div class="notif-meta">{item.source} ? {item.size_bytes} ? ? {new Date(item.created_at * 1000).toLocaleTimeString()}</div>
                                     <textarea class="input-field clipboard-text" rows="3" readonly>{item.text}</textarea>
-                                    <div class="notif-actions row"><button class="btn-secondary" on:click={() => copyClipboardItem(item.text)}>??????????</button></div>
+                                    <div class="notif-actions row"><button class="btn-secondary" on:click={() => copyClipboardItem(item.text)}>Копировать</button></div>
                                 </div>
                             {/each}
                         </div>
@@ -760,11 +778,11 @@
     {#if clipboardWarningOpen}
     <div class="close-overlay" in:fade={{ duration: 120 }} out:fade={{ duration: 120 }}>
         <div class="close-dialog" role="dialog" aria-modal="true">
-            <h3>???????? ????????????? ???????</h3>
-            <p class="close-text">????? ?????? ?????????? ?? ????????? ???? HTTP ??? ??????????. ????????? ?????? ? ?????????? ????. ???????? ??????????? ?????? ?? ?????? ???????? ????????????. ??????? ???????? ?????? ? ??????, ????? ?????? 64 ??.</p>
+            <h3>Включить буфер обмена?</h3>
+            <p class="close-text">Текст будет передаваться по локальной сети без шифрования. Включайте только в доверенной сети.</p>
             <div class="close-actions">
-                <button class="btn-primary" on:click={confirmClipboardWarning} disabled={clipboardBusy}>????????</button>
-                <button class="btn-secondary" on:click={() => clipboardWarningOpen = false} disabled={clipboardBusy}>??????</button>
+                <button class="btn-primary" on:click={confirmClipboardWarning} disabled={clipboardBusy}>Включить</button>
+                <button class="btn-secondary" on:click={() => clipboardWarningOpen = false} disabled={clipboardBusy}>Отмена</button>
             </div>
         </div>
     </div>
@@ -772,27 +790,28 @@
 
 {#each pcClipboardRequests as req (req.id)}
     <div class="notification pc-request" in:fly={{ y: 20 }}>
-        <div class="notif-header"><span class="notif-title">???????? ?????</span><span class="notif-size">{req.size_bytes} ?</span></div>
-        <div class="notif-meta">??: {req.sender_name || req.sender_ip} ({req.sender_ip})</div>
+        <div class="notif-header"><span class="notif-title">Входящий текст</span><span class="notif-size">{req.size_bytes} Б</span></div>
+        <div class="notif-meta">От: {req.sender_name || req.sender_ip} ({req.sender_ip})</div>
         <textarea class="input-field clipboard-text" rows="4" readonly>{req.preview}</textarea>
-        <div class="notif-actions row"><button class="btn-primary" on:click={() => respondPcClipboard(req.id, true)}>???????</button><button class="btn-secondary" on:click={() => respondPcClipboard(req.id, false)}>?????????</button></div>
+        <div class="notif-actions row"><button class="btn-primary" on:click={() => respondPcClipboard(req.id, true)}>Принять</button><button class="btn-secondary" on:click={() => respondPcClipboard(req.id, false)}>Отклонить</button></div>
     </div>
 {/each}
 
 {#if closeDialogOpen}
     <div class="close-overlay" in:fade={{ duration: 120 }} out:fade={{ duration: 120 }}>
         <div class="close-dialog" role="dialog" aria-modal="true">
-            <h3>????????????? ??????</h3>
+            <h3>Несохранённые файлы</h3>
             <p class="close-text">
-                {#if closeDialogIncoming > 0}? ??????? ???? ????????????? ?????: {closeDialogIncoming}. {/if}
-                {#if closeDialogPendingPc > 0}???? ???????? ??????? ??, ????????? ???????: {closeDialogPendingPc}. {/if}
-                ???????? ???????? ????? ?????????.
+                {#if closeDialogIncoming > 0}Несохранённые входящие файлы: {closeDialogIncoming}. {/if}
+                {#if closeDialogPendingPc > 0}Ожидающие подтверждения ПК-передачи: {closeDialogPendingPc}. {/if}
+                {#if closeDialogPendingPcClipboard > 0}Ожидающие подтверждения текста из буфера: {closeDialogPendingPcClipboard}. {/if}
+                Выберите действие перед закрытием.
             </p>
             {#if closeDialogStatus}<p class="close-status">{closeDialogStatus}</p>{/if}
             <div class="close-actions">
-                <button class="btn-primary" on:click={handleCloseSaveAll} disabled={closeDialogBusy}>?????????</button>
-                <button class="btn-secondary" on:click={handleCloseDiscardAll} disabled={closeDialogBusy}>?? ?????????</button>
-                <button class="btn-secondary" on:click={handleCloseCancel} disabled={closeDialogBusy}>??????</button>
+                <button class="btn-primary" on:click={handleCloseSaveAll} disabled={closeDialogBusy}>Сохранить</button>
+                <button class="btn-secondary" on:click={handleCloseDiscardAll} disabled={closeDialogBusy}>Не сохранять</button>
+                <button class="btn-secondary" on:click={handleCloseCancel} disabled={closeDialogBusy}>Отмена</button>
             </div>
         </div>
     </div>
