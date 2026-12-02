@@ -306,6 +306,184 @@ async fn download_with_invalid_token_returns_404() {
 }
 
 #[tokio::test]
+async fn multiple_download_tokens_serve_their_own_files() {
+    let (state, dir) = make_state();
+    let files = [
+        ("first.txt", "first-content"),
+        ("second.txt", "second-content"),
+        ("third.txt", "third-content"),
+    ];
+    let mut tokens = Vec::new();
+    for (name, content) in files {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        let token = format!("token-{name}");
+        state
+            .add_pending_download(
+                token.clone(),
+                name.to_string(),
+                path.to_string_lossy().to_string(),
+                content.len() as u64,
+                false,
+            )
+            .await;
+        tokens.push((token, content));
+    }
+    assert_eq!(state.list_pending_downloads().await.len(), files.len());
+
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    for (token, content) in &tokens {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/download?token={}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&bytes[..], content.as_bytes());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn revoking_one_download_token_keeps_other_tokens_alive() {
+    let (state, dir) = make_state();
+    let first = dir.join("first.txt");
+    let second = dir.join("second.txt");
+    std::fs::write(&first, b"first").unwrap();
+    std::fs::write(&second, b"second").unwrap();
+    state
+        .add_pending_download(
+            "revoke-me".to_string(),
+            "first.txt".to_string(),
+            first.to_string_lossy().to_string(),
+            5,
+            false,
+        )
+        .await;
+    state
+        .add_pending_download(
+            "keep-me".to_string(),
+            "second.txt".to_string(),
+            second.to_string_lossy().to_string(),
+            6,
+            false,
+        )
+        .await;
+
+    assert!(state.revoke_pending_download("revoke-me").await);
+    assert!(!state.revoke_pending_download("revoke-me").await);
+    let statuses = state.list_pending_downloads().await;
+    assert_eq!(statuses.len(), 1);
+    assert_eq!(statuses[0].token, "keep-me");
+
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let removed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/download?token=revoke-me")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(removed.status(), StatusCode::NOT_FOUND);
+    let kept = app
+        .oneshot(
+            Request::builder()
+                .uri("/download?token=keep-me")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept.status(), StatusCode::OK);
+    let bytes = kept.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], b"second");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn expired_download_token_stops_serving_file() {
+    let (state, dir) = make_state();
+    let path = dir.join("expiring.txt");
+    std::fs::write(&path, b"expiring").unwrap();
+    let token = "expiring-token".to_string();
+    state
+        .add_pending_download(
+            token.clone(),
+            "expiring.txt".to_string(),
+            path.to_string_lossy().to_string(),
+            8,
+            false,
+        )
+        .await;
+    {
+        let mut downloads = state.pending_downloads.write().await;
+        let item = downloads.iter_mut().find(|d| d.token == token).unwrap();
+        item.created_at = filehop_temp_lib::server::state::now_secs()
+            - filehop_temp_lib::server::state::DOWNLOAD_TOKEN_TTL_SECS
+            - 1;
+    }
+
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    for _ in 0..2 {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/download?token={}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+    assert!(state.list_pending_downloads().await.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn download_marks_token_downloaded_for_queue_status() {
+    let (state, dir) = make_state();
+    let path = dir.join("tracked.txt");
+    std::fs::write(&path, b"tracked").unwrap();
+    let token = "tracked-token".to_string();
+    state
+        .add_pending_download(
+            token.clone(),
+            "tracked.txt".to_string(),
+            path.to_string_lossy().to_string(),
+            7,
+            false,
+        )
+        .await;
+    let app = filehop_temp_lib::server::create_router(state.clone());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/download?token={}", token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = resp.into_body().collect().await.unwrap();
+    let statuses = state.list_pending_downloads().await;
+    let item = statuses.iter().find(|s| s.token == token).unwrap();
+    assert!(item.downloaded);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn mobile_page_contains_expected_russian_strings_without_mojibake() {
     let (state, _dir) = make_state();
     let app = filehop_temp_lib::server::create_router(state);
@@ -505,6 +683,46 @@ fn ui_terminology_avoids_device_specific_button_labels() {
     assert!(
         mobile.contains("function clipSourceLabel(") && !mobile.contains("'unknown'"),
         "mobile clipboard history must map source labels"
+    );
+}
+
+#[test]
+fn send_queue_ui_supports_multiple_files_and_per_item_actions() {
+    let desktop = include_str!("../../src/routes/+page.svelte");
+
+    for required in [
+        "Очередь отправки",
+        "Добавить файлы",
+        "Показать QR и ссылку",
+        "Копировать ссылку",
+        "Убрать",
+        "Готово к скачиванию на устройстве",
+        "Ожидает подготовки",
+        "Скачано",
+        "Истёк",
+    ] {
+        assert!(
+            desktop.contains(required),
+            "send queue UI missing: {required}"
+        );
+    }
+    for required in [
+        "open({ multiple: true })",
+        "const paths = payload.paths || []",
+        "selectFilesForSend(paths)",
+        "revoke_download_token",
+        "list_download_tokens",
+        "download?token=",
+        "sendQueue = [...sendQueue, ...newItems]",
+    ] {
+        assert!(
+            desktop.contains(required),
+            "send queue behavior missing: {required}"
+        );
+    }
+    assert!(
+        !desktop.contains("selectedFileName"),
+        "single-file selection state must be replaced by the queue"
     );
 }
 

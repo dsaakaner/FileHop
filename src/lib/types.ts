@@ -81,3 +81,11 @@ export interface ClipboardPcIncomingRequest {
   size_bytes: number;
   preview: string;
 }
+
+export interface DownloadTokenStatus {
+  token: string;
+  filename: string;
+  size: number;
+  createdAt: number;
+  downloaded: boolean;
+}

@@ -149,6 +149,7 @@ pub async fn handle_download(
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
     let file = File::open(&path).await.map_err(|_| StatusCode::NOT_FOUND)?;
+    state.mark_download_started(token).await;
     let stream = ReaderStream::new(file);
     let body = Body::from_stream(stream);
     let size = meta.len();

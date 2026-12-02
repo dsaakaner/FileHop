@@ -1,5 +1,6 @@
 use crate::server::models::{
-    AppSettings, ClipboardItem, DeviceInfo, FileReceivedPayload, PendingDownload,
+    AppSettings, ClipboardItem, DeviceInfo, DownloadTokenStatus, FileReceivedPayload,
+    PendingDownload,
 };
 use rand::Rng;
 use std::collections::{HashMap, VecDeque};
@@ -370,9 +371,50 @@ impl AppState {
             size,
             created_at: now,
             managed,
+            downloaded_at: None,
         });
         drop(downloads);
         self.cleanup_expired_downloads().await;
+    }
+
+    pub async fn revoke_pending_download(&self, token: &str) -> bool {
+        let mut downloads = self.pending_downloads.write().await;
+        let index = downloads.iter().position(|d| d.token == token);
+        let Some(index) = index else {
+            return false;
+        };
+        let item = downloads.remove(index);
+        drop(downloads);
+        if item.managed {
+            let _ = tokio::fs::remove_file(&item.source_path).await;
+        }
+        true
+    }
+
+    pub async fn mark_download_started(&self, token: &str) -> bool {
+        let now = now_secs();
+        let mut downloads = self.pending_downloads.write().await;
+        if let Some(item) = downloads.iter_mut().find(|d| d.token == token) {
+            item.downloaded_at.get_or_insert(now);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub async fn list_pending_downloads(&self) -> Vec<DownloadTokenStatus> {
+        self.cleanup_expired_downloads().await;
+        let downloads = self.pending_downloads.read().await;
+        downloads
+            .iter()
+            .map(|item| DownloadTokenStatus {
+                token: item.token.clone(),
+                filename: item.filename.clone(),
+                size: item.size,
+                created_at: item.created_at,
+                downloaded: item.downloaded_at.is_some(),
+            })
+            .collect()
     }
 
     pub async fn get_pending_download(&self, token: &str) -> Option<PendingDownload> {

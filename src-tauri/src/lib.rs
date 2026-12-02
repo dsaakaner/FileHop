@@ -1,7 +1,9 @@
 pub mod server;
 
 use server::filename::sanitize_filename_component;
-use server::models::{AppSettings, ClipboardItem, DeviceInfo, FileReceivedPayload};
+use server::models::{
+    AppSettings, ClipboardItem, DeviceInfo, DownloadTokenStatus, FileReceivedPayload,
+};
 use server::state::{AppState, ServerStatus, now_secs};
 use std::ffi::OsStr;
 use std::net::IpAddr;
@@ -148,6 +150,21 @@ async fn prepare_file_for_download(
         .add_pending_download(token.clone(), filename, file_path, size, false)
         .await;
     Ok(token)
+}
+
+#[command]
+async fn revoke_download_token(
+    token: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<bool, String> {
+    Ok(state.revoke_pending_download(&token).await)
+}
+
+#[command]
+async fn list_download_tokens(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<DownloadTokenStatus>, String> {
+    Ok(state.list_pending_downloads().await)
 }
 
 use std::sync::Arc as StdArc;
@@ -795,6 +812,8 @@ pub fn run() {
                 save_incoming_file,
                 discard_incoming_file,
                 prepare_file_for_download,
+                revoke_download_token,
+                list_download_tokens,
                 send_file_to_device,
                 cancel_send_file,
                 respond_pc_transfer,

@@ -78,4 +78,15 @@ pub struct PendingDownload {
     pub size: u64,
     pub created_at: u64,
     pub managed: bool,
+    pub downloaded_at: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadTokenStatus {
+    pub token: String,
+    pub filename: String,
+    pub size: u64,
+    pub created_at: u64,
+    pub downloaded: bool,
 }

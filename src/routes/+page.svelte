@@ -12,6 +12,7 @@
         CloseGuardState,
         CloseRequestedPayload,
         DeviceInfo,
+        DownloadTokenStatus,
         FileReceivedPayload,
         IncomingTransferRequest,
         ServerStatus,
@@ -35,8 +36,27 @@
     let manualIp = '';
     let saveStatus = '';
     let sendStatus = '';
-    let selectedFileName = '';
     let isDragging = false;
+    type SendItemState = 'preparing' | 'ready' | 'downloaded' | 'expired' | 'error';
+    interface SendQueueItem {
+        id: string;
+        path: string;
+        name: string;
+        size: number;
+        token: string;
+        url: string;
+        state: SendItemState;
+        error: string;
+        createdAt: number;
+    }
+    let sendQueue: SendQueueItem[] = [];
+    let activeSendId = '';
+    let activeSendItem: SendQueueItem | null = null;
+    let sendQueueSeq = 0;
+    let sendPollBusy = false;
+    const removedSendIds = new Set<string>();
+    const DOWNLOAD_TOKEN_TTL_SECS = 600;
+    $: activeSendItem = sendQueue.find((item) => item.id === activeSendId) ?? null;
     let toasts: Array<{id: number, message: string, type: 'info' | 'success' | 'error'}> = [];
     let toastId = 0;
     let closeDialogOpen = false;
@@ -160,36 +180,214 @@
         }
 
         try { devices = await invoke<DeviceInfo[]>('get_devices'); } catch (e) { console.error("Devices error:", e); }
+        void refreshSendQueueStatuses();
     }
 
-    async function selectFileForSend(filePath?: string) {
-        sendStatus = 'Подготовка файла...';
-        const targetPath = filePath || await open({ multiple: false });
-        if (!targetPath) { sendStatus = ''; return; }
-        try {
-            const token = await invoke<string>('prepare_file_for_download', { filePath: targetPath });
-            selectedFileName = targetPath.split(/[\\/]/).pop() || 'file';
-            sendUrl = `http://${localIp}:7431/download?token=${token}`;
-            await generateSendQR();
-            sendStatus = 'Готово. Отсканируйте QR-код на другом устройстве.';
-            showToast('Файл готов к отправке', 'success');
-        } catch (err) {
-            sendStatus = 'Ошибка: ' + err;
-            selectedFileName = '';
-            sendUrl = '';
-            qrDataUrl = '';
-            showToast('Ошибка подготовки файла', 'error');
+    function sendItemStateLabel(item: SendQueueItem): string {
+        switch (item.state) {
+            case 'preparing': return 'Ожидает подготовки';
+            case 'ready': return 'Готово к скачиванию на устройстве';
+            case 'downloaded': return 'Скачано';
+            case 'expired': return 'Истёк';
+            case 'error': return 'Ошибка подготовки';
+            default: return 'Неизвестно';
         }
     }
 
-    async function copySendLink() {
-        if (!sendUrl) return;
+    function formatSendSize(bytes: number): string {
+        if (!bytes || bytes <= 0) return '';
+        if (bytes < 1024) return `${bytes} Б`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
+        if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(2)} МБ`;
+        return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} ГБ`;
+    }
+
+    function updateSendItem(id: string, patch: Partial<SendQueueItem>) {
+        sendQueue = sendQueue.map((item) => item.id === id ? { ...item, ...patch } : item);
+    }
+
+    async function ensureLocalIp(): Promise<string> {
+        if (localIp && localIp !== '...' && localIp !== '127.0.0.1') return localIp;
+        try {
+            const ip = await invoke<string>('get_active_ip');
+            if (ip) localIp = ip;
+        } catch { /* ignore */ }
+        return localIp;
+    }
+
+    function selectSendItem(id: string) {
+        const item = sendQueue.find((entry) => entry.id === id);
+        if (!item) return;
+        activeSendId = id;
+        sendUrl = item.state === 'expired' ? '' : item.url;
+        qrDataUrl = '';
+        if (sendUrl) void generateSendQR(true);
+    }
+
+    async function prepareSendItem(id: string) {
+        const item = sendQueue.find((entry) => entry.id === id);
+        if (!item) return;
+        try {
+            const token = await invoke<string>('prepare_file_for_download', { filePath: item.path });
+            if (removedSendIds.has(id)) {
+                try { await invoke('revoke_download_token', { token }); } catch { /* ignore */ }
+                return;
+            }
+            const url = `http://${localIp}:7431/download?token=${token}`;
+            updateSendItem(id, { token, url, state: 'ready', createdAt: Math.floor(Date.now() / 1000) });
+            if (activeSendId === id) {
+                sendUrl = url;
+                qrDataUrl = '';
+                await generateSendQR(true);
+            }
+        } catch (err) {
+            if (removedSendIds.has(id)) return;
+            updateSendItem(id, { state: 'error', error: String(err) });
+        }
+    }
+
+    async function selectFilesForSend(filePaths?: string[]) {
+        let paths = filePaths;
+        if (!paths) {
+            const selected = await open({ multiple: true });
+            if (!selected) return;
+            paths = selected;
+        }
+        const uniquePaths = paths.filter((path, index) => paths.indexOf(path) === index);
+        if (uniquePaths.length === 0) return;
+        await ensureLocalIp();
+
+        const newItems: SendQueueItem[] = uniquePaths.map((path) => ({
+            id: `send-${++sendQueueSeq}`,
+            path,
+            name: path.split(/[\\/]/).pop() || 'файл',
+            size: 0,
+            token: '',
+            url: '',
+            state: 'preparing',
+            error: '',
+            createdAt: 0
+        }));
+        sendQueue = [...sendQueue, ...newItems];
+        if (!activeSendId || !sendQueue.some((item) => item.id === activeSendId)) {
+            activeSendId = newItems[0].id;
+            sendUrl = '';
+            qrDataUrl = '';
+        }
+        sendStatus = newItems.length === 1 ? 'Подготовка файла...' : `Подготовка файлов: ${newItems.length}...`;
+
+        await Promise.all(newItems.map((item) => prepareSendItem(item.id)));
+
+        const prepared = newItems.filter((item) => sendQueue.find((entry) => entry.id === item.id)?.state === 'ready').length;
+        const failed = newItems.filter((item) => sendQueue.find((entry) => entry.id === item.id)?.state === 'error').length;
+        if (prepared > 0) {
+            sendStatus = prepared === 1 ? 'Файл готов к скачиванию.' : `Готово к скачиванию файлов: ${prepared}.`;
+            showToast(prepared === 1 ? 'Файл готов к отправке' : `Файлов готово: ${prepared}`, 'success');
+        } else if (failed > 0) {
+            sendStatus = failed === 1 ? 'Не удалось подготовить файл.' : `Не удалось подготовить файлов: ${failed}.`;
+            showToast('Ошибка подготовки файлов', 'error');
+        } else {
+            sendStatus = '';
+        }
+    }
+
+    async function removeSendItem(id: string) {
+        const item = sendQueue.find((entry) => entry.id === id);
+        if (!item) return;
+        removedSendIds.add(id);
+        sendQueue = sendQueue.filter((entry) => entry.id !== id);
+        if (activeSendId === id) {
+            const next = sendQueue.find((entry) => entry.state === 'ready') || sendQueue[0] || null;
+            activeSendId = next?.id || '';
+            sendUrl = next && next.state !== 'expired' ? next.url : '';
+            qrDataUrl = '';
+            if (sendUrl) void generateSendQR(true);
+        }
+        if (item.token) {
+            try { await invoke<boolean>('revoke_download_token', { token: item.token }); }
+            catch { showToast('Не удалось отозвать ссылку', 'error'); }
+        }
+        if (item.state === 'preparing') {
+            sendStatus = 'Подготовка файла отменена.';
+            showToast('Подготовка отменена', 'info');
+        } else {
+            sendStatus = 'Файл убран из очереди.';
+            showToast('Файл убран из очереди', 'info');
+        }
+    }
+
+    async function refreshSendQueueStatuses() {
+        if (sendPollBusy || qrMode !== 'send') return;
+        if (!sendQueue.some((item) => item.token && item.state !== 'expired')) return;
+        sendPollBusy = true;
+        try {
+            const statuses = await invoke<DownloadTokenStatus[]>('list_download_tokens');
+            const byToken = new Map(statuses.map((status) => [status.token, status]));
+            const now = Math.floor(Date.now() / 1000);
+            let newlyDownloaded = '';
+            let newlyExpired = '';
+            sendQueue = sendQueue.map((item) => {
+                if (!item.token || item.state === 'expired') return item;
+                const status = byToken.get(item.token);
+                if (!status) {
+                    newlyExpired = item.name;
+                    return { ...item, state: 'expired', url: '' };
+                }
+                if (status.createdAt > 0 && now - status.createdAt >= DOWNLOAD_TOKEN_TTL_SECS) {
+                    newlyExpired = item.name;
+                    return { ...item, state: 'expired', url: '' };
+                }
+                if (status.downloaded && item.state !== 'downloaded') {
+                    newlyDownloaded = item.name;
+                    return { ...item, state: 'downloaded', size: status.size || item.size };
+                }
+                if (status.size > 0 && status.size !== item.size) {
+                    return { ...item, size: status.size };
+                }
+                return item;
+            });
+            if (newlyDownloaded) showToast(`Файл скачан: ${newlyDownloaded}`, 'success');
+            else if (newlyExpired) showToast(`Срок ссылки истёк: ${newlyExpired}`, 'info');
+            const current = sendQueue.find((item) => item.id === activeSendId);
+            if (current?.state === 'expired') {
+                sendUrl = '';
+                qrDataUrl = '';
+                sendStatus = 'Срок ссылки истёк. Добавьте файл заново.';
+            } else if (current?.url) {
+                sendUrl = current.url;
+            }
+        } catch (e) {
+            console.error('Download status error:', e);
+        } finally {
+            sendPollBusy = false;
+        }
+    }
+
+    function switchQrMode(mode: 'receive' | 'send') {
+        qrMode = mode;
+        qrDataUrl = '';
+        sendStatus = '';
+        if (mode === 'receive') {
+            sendUrl = '';
+            void generateQR();
+            return;
+        }
+        if (!sendQueue.some((item) => item.id === activeSendId) && sendQueue.length > 0) {
+            activeSendId = sendQueue[0].id;
+        }
+        const current = sendQueue.find((item) => item.id === activeSendId);
+        sendUrl = current && current.state !== 'expired' ? current.url : '';
+        if (sendUrl) void generateSendQR(true);
+    }
+
+    async function copySendLink(url = sendUrl) {
+        if (!url) return;
         try {
             if (navigator.clipboard && window.isSecureContext) {
-                await navigator.clipboard.writeText(sendUrl);
+                await navigator.clipboard.writeText(url);
             } else {
                 const field = document.createElement('textarea');
-                field.value = sendUrl;
+                field.value = url;
                 field.setAttribute('readonly', '');
                 field.style.position = 'fixed';
                 field.style.opacity = '0';
@@ -214,8 +412,8 @@
                     isDragging = true;
                 } else if (payload.type === 'drop') {
                     isDragging = false;
-                    const path = payload.paths?.[0];
-                    if (path && qrMode === 'send') { void selectFileForSend(path); }
+                    const paths = payload.paths || [];
+                    if (paths.length > 0 && qrMode === 'send') { void selectFilesForSend(paths); }
                 } else {
                     isDragging = false;
                 }
@@ -681,8 +879,8 @@
             <div class="panel center-panel" in:fade={{ duration: 200 }}>
                 <h2>Мобильное подключение</h2>
                 <div class="toggle-container">
-                    <button class:active={qrMode === 'receive'} on:click={() => { qrMode = 'receive'; qrDataUrl = ''; selectedFileName = ''; sendStatus = ''; generateQR(); }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Получить с устройства</button>
-                    <button class:active={qrMode === 'send'} on:click={() => { qrMode = 'send'; qrDataUrl = ''; selectedFileName = ''; sendStatus = ''; }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>Отправить на устройство</button>
+                    <button class:active={qrMode === 'receive'} on:click={() => switchQrMode('receive')}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Получить с устройства</button>
+                    <button class:active={qrMode === 'send'} on:click={() => switchQrMode('send')}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>Отправить на устройство</button>
                 </div>
                 {#if qrMode === 'receive'}
                     {#if qrError}<div class="error-state" in:fade><p>{qrError}</p></div>
@@ -692,25 +890,65 @@
                     {:else}<div class="loading" in:fade><div class="spinner"></div><p>Генерация QR-кода...</p></div>{/if}
                 {:else}
                     <div class="send-mode" class:drag-over={isDragging} in:fade={{ duration: 300 }}>
-                        {#if selectedFileName}
-                            <div class="file-selected" in:fly={{ y: 10, duration: 200 }}><div class="file-icon"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div><p class="file-name">{selectedFileName}</p><p class="file-hint">Отсканируйте QR-код на другом устройстве, чтобы скачать файл</p></div>
-                            {#if qrDataUrl}<div class="qr-container" in:fade={{ duration: 300 }}><img src={qrDataUrl} alt="QR Code" /></div>{/if}
-                            {#if sendUrl}
-                                <div class="link-block">
-                                    <label class="label" for="sendLink">Ссылка для скачивания</label>
-                                    <div class="link-row">
-                                        <input id="sendLink" class="link-field" type="text" readonly value={sendUrl} on:focus={(event) => event.currentTarget.select()} />
-                                        <button class="btn-secondary copy-btn" on:click={copySendLink}>Копировать</button>
-                                    </div>
-                                </div>
-                            {/if}
-                            <button class="btn-secondary" on:click={() => { selectedFileName = ''; qrDataUrl = ''; sendUrl = ''; sendStatus = ''; selectFileForSend(); }}>Выбрать другой файл</button>
+                        {#if sendQueue.length === 0}
+                            <div class="send-placeholder"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><p class="send-hint">Выберите один или несколько файлов или перетащите их в окно</p></div>
+                            <button class="btn-primary large" on:click={() => selectFilesForSend()}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>Выбрать файлы</button>
                         {:else}
-                            <div class="send-placeholder"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><p class="send-hint">Выберите файл или перетащите его в окно</p></div>
-                            {#if sendStatus && sendStatus.includes('Подготовка')}<div class="loading"><div class="spinner"></div><p>{sendStatus}</p></div>
-                            {:else}<button class="btn-primary large" on:click={() => selectFileForSend()}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>Выбрать файл</button>{/if}
+                            <div class="send-queue">
+                                <div class="send-queue-head">
+                                    <h3>Очередь отправки</h3>
+                                    <button class="btn-secondary small-btn" on:click={() => selectFilesForSend()}>Добавить файлы</button>
+                                </div>
+                                {#each sendQueue as item (item.id)}
+                                    <div class="send-item" class:active={item.id === activeSendId}>
+                                        <button class="send-item-main" on:click={() => selectSendItem(item.id)}>
+                                            <span class="send-item-name">{item.name}</span>
+                                            <span class="send-item-meta">
+                                                <span class="send-item-state state-{item.state}">{sendItemStateLabel(item)}</span>
+                                                {#if item.size > 0}<span>{formatSendSize(item.size)}</span>{/if}
+                                            </span>
+                                        </button>
+                                        <div class="send-item-actions">
+                                            <button class="btn-secondary small-btn" on:click={() => selectSendItem(item.id)} disabled={item.state === 'expired'}>Показать QR и ссылку</button>
+                                            <button class="btn-secondary small-btn" on:click={() => copySendLink(item.url)} disabled={!item.url || item.state === 'expired'}>Копировать ссылку</button>
+                                            <button class="btn-secondary small-btn" on:click={() => removeSendItem(item.id)}>Убрать</button>
+                                        </div>
+                                        {#if item.state === 'error' && item.error}<p class="send-item-error">{item.error}</p>{/if}
+                                    </div>
+                                {/each}
+                            </div>
+
+                            {#if activeSendItem}
+                                <div class="file-selected" in:fly={{ y: 10, duration: 200 }}>
+                                    <div class="file-icon"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>
+                                    <p class="file-name">{activeSendItem.name}</p>
+                                    <p class="file-hint">
+                                        {#if activeSendItem.state === 'preparing'}Ожидает подготовки...
+                                        {:else if activeSendItem.state === 'ready'}Отсканируйте QR-код на другом устройстве, чтобы скачать файл
+                                        {:else if activeSendItem.state === 'downloaded'}Файл скачан на устройстве. Ссылка действует до истечения срока.
+                                        {:else if activeSendItem.state === 'expired'}Срок ссылки истёк. Добавьте файл заново, чтобы получить новую ссылку.
+                                        {:else}Файл не подготовлен. Уберите его из очереди и добавьте снова.{/if}
+                                    </p>
+                                </div>
+                                {#if activeSendItem.state === 'preparing'}
+                                    <div class="loading"><div class="spinner"></div><p>Подготовка файла...</p></div>
+                                {:else if activeSendItem.state === 'error'}
+                                    <p class="status-message">{activeSendItem.error || 'Ошибка подготовки файла.'}</p>
+                                {:else if activeSendItem.state === 'expired'}
+                                    <p class="status-message">Ссылка больше не работает.</p>
+                                {:else if sendUrl}
+                                    {#if qrDataUrl}<div class="qr-container" in:fade={{ duration: 300 }}><img src={qrDataUrl} alt="QR Code" /></div>{/if}
+                                    <div class="link-block">
+                                        <label class="label" for="sendLink">Ссылка для скачивания</label>
+                                        <div class="link-row">
+                                            <input id="sendLink" class="link-field" type="text" readonly value={sendUrl} on:focus={(event) => event.currentTarget.select()} />
+                                            <button class="btn-secondary copy-btn" on:click={() => copySendLink()}>Копировать</button>
+                                        </div>
+                                    </div>
+                                {/if}
+                            {/if}
                         {/if}
-                        {#if sendStatus && !sendStatus.includes('Подготовка')}<p class="status-message">{sendStatus}</p>{/if}
+                        {#if sendStatus}<p class="status-message">{sendStatus}</p>{/if}
                     </div>
                 {/if}
             </div>
@@ -921,10 +1159,24 @@
     .troubleshoot summary { cursor: pointer; font-weight: 600; color: var(--text-main); }
     .troubleshoot ul { margin: 0.75rem 0 0 1.5rem; padding: 0; font-size: 0.875rem; color: var(--text-muted); }
     .troubleshoot li { margin-bottom: 0.5rem; }
-    .send-mode { width: 100%; max-width: 400px; transition: all 0.2s; border: 2px dashed var(--border-color); border-radius: 16px; padding: 2rem; display: flex; flex-direction: column; align-items: center; }
+    .send-mode { width: 100%; max-width: 520px; transition: all 0.2s; border: 2px dashed var(--border-color); border-radius: 16px; padding: 2rem; display: flex; flex-direction: column; align-items: center; }
     .send-mode.drag-over { border-color: var(--primary); background: rgba(99, 102, 241, 0.05); transform: scale(1.02); }
     .send-placeholder { display: flex; flex-direction: column; align-items: center; gap: 1rem; margin-bottom: 1.5rem; opacity: 0.6; }
     .send-hint { color: var(--text-muted); font-size: 1rem; margin: 0; }
+    .send-queue { width: 100%; display: flex; flex-direction: column; gap: 0.6rem; margin-bottom: 1.25rem; }
+    .send-queue-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+    .send-queue-head h3 { margin: 0; font-size: 1rem; color: var(--text-main); }
+    .send-item { border: 1px solid var(--border-color); border-radius: 10px; padding: 0.7rem 0.8rem; background: var(--bg-app); text-align: left; }
+    .send-item.active { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary-glow); }
+    .send-item-main { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; width: 100%; background: none; border: none; padding: 0; cursor: pointer; text-align: left; color: inherit; }
+    .send-item-name { font-weight: 600; color: var(--text-main); overflow-wrap: anywhere; word-break: break-word; }
+    .send-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-size: 0.78rem; color: var(--text-muted); }
+    .send-item-state { display: inline-flex; align-items: center; padding: 0.12rem 0.5rem; border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-panel); color: var(--text-main); }
+    .send-item-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); display: inline-block; margin-right: 0.35rem; }
+    .state-ready::before, .state-downloaded::before { background: var(--success); }
+    .state-expired::before, .state-error::before { background: var(--error); }
+    .send-item-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.55rem; }
+    .send-item-error { margin: 0.5rem 0 0; font-size: 0.78rem; color: var(--text-main); overflow-wrap: anywhere; }
     .file-selected { margin-bottom: 1.5rem; display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
     .file-icon { color: var(--primary); margin-bottom: 0.5rem; }
     .file-name { font-size: 1.1rem; font-weight: 600; color: var(--text-main); margin: 0; overflow-wrap: anywhere; word-break: break-word; }
