@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 use tokio::sync::{Mutex, RwLock, oneshot};
@@ -41,6 +41,13 @@ pub fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
@@ -143,6 +150,8 @@ pub struct PendingClipboardDecision {
 #[derive(Clone)]
 pub struct AppState {
     pub app_handle: Option<AppHandle>,
+    /// Headless test servers still need to exercise the UI-request branches.
+    pub ui_events_available: bool,
     pub access_code: Arc<RwLock<String>>,
     pub temp_dir: PathBuf,
     pub devices: Arc<RwLock<Vec<DeviceInfo>>>,
@@ -160,6 +169,9 @@ pub struct AppState {
     pub pc_confirm_timeout_secs: Arc<AtomicU64>,
     pub discarded_incoming_ids: Arc<Mutex<std::collections::HashSet<String>>>,
     pub close_guard_last_ack_ms: Arc<AtomicU64>,
+    pub close_guard_generation: Arc<AtomicU64>,
+    pub close_guard_cancelled: Arc<AtomicBool>,
+    pub close_guard_saving: Arc<AtomicUsize>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, Default)]
@@ -181,6 +193,7 @@ impl AppState {
 
         let mut state = Self {
             app_handle: Some(app_handle),
+            ui_events_available: true,
             access_code: Arc::new(RwLock::new(code)),
             temp_dir: dir,
             devices: Arc::new(RwLock::new(Vec::new())),
@@ -203,6 +216,9 @@ impl AppState {
             )),
             discarded_incoming_ids: Arc::new(Mutex::new(std::collections::HashSet::new())),
             close_guard_last_ack_ms: Arc::new(AtomicU64::new(0)),
+            close_guard_generation: Arc::new(AtomicU64::new(0)),
+            close_guard_cancelled: Arc::new(AtomicBool::new(false)),
+            close_guard_saving: Arc::new(AtomicUsize::new(0)),
         };
         state.load_settings_from_disk();
         state.cleanup_temp_orphans_on_startup();
@@ -214,6 +230,7 @@ impl AppState {
         let _ = std::fs::create_dir_all(&temp_dir);
         Self {
             app_handle: None,
+            ui_events_available: true,
             access_code: Arc::new(RwLock::new(code)),
             temp_dir,
             devices: Arc::new(RwLock::new(Vec::new())),
@@ -236,6 +253,9 @@ impl AppState {
             )),
             discarded_incoming_ids: Arc::new(Mutex::new(std::collections::HashSet::new())),
             close_guard_last_ack_ms: Arc::new(AtomicU64::new(0)),
+            close_guard_generation: Arc::new(AtomicU64::new(0)),
+            close_guard_cancelled: Arc::new(AtomicBool::new(false)),
+            close_guard_saving: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -635,6 +655,86 @@ impl AppState {
             pending_pc,
             pending_pc_clipboard,
         )
+    }
+
+    /// Starts a new close-guard cycle and returns its generation. Any older
+    /// fallback loop becomes stale and must stop without touching files.
+    pub fn close_guard_begin_request(&self) -> u64 {
+        let generation = self
+            .close_guard_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        self.close_guard_cancelled
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.close_guard_last_ack_ms
+            .store(now_ms(), std::sync::atomic::Ordering::SeqCst);
+        generation
+    }
+
+    pub fn close_guard_ack(&self) {
+        self.close_guard_last_ack_ms
+            .store(now_ms(), std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Explicit cancel must permanently disable the current fallback loop.
+    pub fn close_guard_cancel(&self) {
+        self.close_guard_cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.close_guard_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn close_guard_begin_save(&self) {
+        self.close_guard_saving
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.close_guard_ack();
+    }
+
+    pub fn close_guard_end_save(&self) {
+        let _ = self.close_guard_saving.try_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |value| value.checked_sub(1),
+        );
+    }
+
+    pub fn close_guard_is_saving(&self) -> bool {
+        self.close_guard_saving
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0
+    }
+
+    pub fn close_guard_is_active(&self, generation: u64) -> bool {
+        self.close_guard_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == generation
+            && !self
+                .close_guard_cancelled
+                .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A stale generation or an explicit cancel never triggers the fallback.
+    /// While a save is running the timeout is suspended and the last ack is
+    /// refreshed, so an open native save dialog cannot close the app.
+    pub fn close_guard_fallback_due(
+        &self,
+        generation: u64,
+        now_ms: u64,
+        timeout_secs: u64,
+        has_unsaved: bool,
+    ) -> bool {
+        if !has_unsaved || !self.close_guard_is_active(generation) {
+            return false;
+        }
+        if self.close_guard_is_saving() {
+            self.close_guard_last_ack_ms
+                .store(now_ms, std::sync::atomic::Ordering::SeqCst);
+            return false;
+        }
+        let last_ack_ms = self
+            .close_guard_last_ack_ms
+            .load(std::sync::atomic::Ordering::SeqCst);
+        now_ms.saturating_sub(last_ack_ms) >= timeout_secs.saturating_mul(1000)
     }
 
     pub async fn mark_incoming_discarded(&self, id: &str) {

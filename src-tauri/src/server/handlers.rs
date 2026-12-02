@@ -26,6 +26,8 @@ pub const MAX_UPLOAD_SIZE: usize = 4 * 1024 * 1024 * 1024;
 
 type UploadResult = Result<(StatusCode, String), (StatusCode, String)>;
 
+const MAX_ACCESS_CODE_BYTES: usize = 64;
+
 fn multipart_error(err: MultipartError) -> (StatusCode, String) {
     let status = err.status();
     let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
@@ -38,6 +40,34 @@ fn multipart_error(err: MultipartError) -> (StatusCode, String) {
     };
     eprintln!("[Upload] Ошибка multipart ({}): {}", status, err);
     (status, message)
+}
+
+/// Reads a small text field without buffering an arbitrarily large body.
+async fn read_limited_text_field(
+    mut field: Field<'_>,
+    limit: usize,
+    label: &str,
+) -> Result<String, (StatusCode, String)> {
+    let mut buf = Vec::with_capacity(limit.min(64));
+    loop {
+        let chunk = field.chunk().await.map_err(multipart_error)?;
+        let Some(chunk) = chunk else {
+            break;
+        };
+        if buf.len().saturating_add(chunk.len()) > limit {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("Слишком длинное поле «{}»: максимум {} байт.", label, limit),
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Поле «{}» должно быть текстом UTF-8.", label),
+        )
+    })
 }
 
 /// Читает поле multipart кусками и сразу пишет их на диск.
@@ -220,12 +250,20 @@ pub async fn handle_pc_upload(
             let _ = tokio::fs::remove_file(p).await;
         }
     }
-    while let Some(field) = multipart.next_field().await.map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            format!("Ошибка чтения multipart: {}", e),
-        )
-    })? {
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(err) => {
+                // The file may already be fully staged, but the multipart
+                // stream can still fail on a later field or the closing part.
+                cleanup_pc(&mut file, &temp_path).await;
+                if !decision_resolved {
+                    let _ = state.resolve_pc_decision(&id, false).await;
+                }
+                return Err(multipart_error(err));
+            }
+        };
         if field.name().unwrap_or("") != "file" {
             continue;
         }
@@ -285,7 +323,7 @@ pub async fn handle_pc_upload(
                         .app_handle
                         .as_ref()
                         .map(|h| h.emit("pc-incoming-request", request.clone()).is_ok())
-                        .unwrap_or(false);
+                        .unwrap_or(state.ui_events_available);
                     if !emitted {
                         cleanup_pc(&mut file, &temp_path).await;
                         let _ = state.resolve_pc_decision(&id, false).await;
@@ -376,7 +414,7 @@ pub async fn handle_pc_upload(
                     .app_handle
                     .as_ref()
                     .map(|h| h.emit("pc-incoming-request", request.clone()).is_ok())
-                    .unwrap_or(false);
+                    .unwrap_or(state.ui_events_available);
                 if !emitted {
                     cleanup_pc(&mut file, &temp_path).await;
                     let _ = state.resolve_pc_decision(&id, false).await;
@@ -947,8 +985,9 @@ pub async fn serve_mobile_page() -> Response {
         .header(header::EXPIRES, "0")
         .header(
             header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'",
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
         )
+        .header("x-content-type-options", "nosniff")
         .body(Body::from(html))
         .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "error").into_response())
 }
@@ -990,10 +1029,8 @@ pub async fn handle_upload(
         };
         let name = field.name().unwrap_or("").to_string();
         if name == "code" {
-            let code = field
-                .text()
-                .await
-                .map_err(multipart_error)?
+            let code = read_limited_text_field(field, MAX_ACCESS_CODE_BYTES, "code")
+                .await?
                 .trim()
                 .to_string();
             if !received_code.is_empty() && received_code != code {
@@ -1252,7 +1289,7 @@ pub async fn handle_clipboard_pc(
     let emitted = if let Some(h) = &state.app_handle {
         h.emit("pc-clipboard-request", req).is_ok()
     } else {
-        false
+        state.ui_events_available
     };
     if !emitted {
         let _ = state.resolve_pc_clipboard_decision(&id, false).await;

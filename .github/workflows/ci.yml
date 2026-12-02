@@ -49,6 +49,8 @@ jobs:
           }
           $readme = Get-Content README.md -Raw -Encoding UTF8
           if ($readme -notmatch '[\u0400-\u04FF]') { throw "README missing Cyrillic text" }
+          $desktop = [System.IO.File]::ReadAllText('src/routes/+page.svelte', [System.Text.UTF8Encoding]::new($false,$true))
+          if ($desktop -notmatch '[\u0400-\u04FF]') { throw "Desktop UI missing Cyrillic text" }
           $mobile = [System.IO.File]::ReadAllText('src-tauri/src/server/handlers.rs', [System.Text.UTF8Encoding]::new($false,$true))
           if ($mobile -notmatch 'Отправить в буфер') { throw "Mobile page missing expected Russian string" }
           if ($mobile -notmatch 'Очистить список') { throw "Mobile page missing queue clear action" }

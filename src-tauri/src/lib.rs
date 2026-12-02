@@ -4,7 +4,7 @@ use server::filename::sanitize_filename_component;
 use server::models::{
     AppSettings, ClipboardItem, DeviceInfo, DownloadTokenStatus, FileReceivedPayload,
 };
-use server::state::{AppState, ServerStatus, now_secs};
+use server::state::{AppState, ServerStatus, now_ms, now_secs};
 use std::ffi::OsStr;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,21 @@ use tauri::{Emitter, Manager, WindowEvent, command};
 static CLOSE_ALLOWED: AtomicBool = AtomicBool::new(false);
 const CLOSE_GUARD_TIMEOUT_SECS: u64 = 7;
 pub const DISCOVERY_PORT: u16 = 7433;
+
+struct CloseGuardSaveGuard(AppState);
+
+impl CloseGuardSaveGuard {
+    fn new(state: AppState) -> Self {
+        state.close_guard_begin_save();
+        Self(state)
+    }
+}
+
+impl Drop for CloseGuardSaveGuard {
+    fn drop(&mut self) {
+        self.0.close_guard_end_save();
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BeaconInfo {
@@ -60,6 +75,7 @@ async fn save_incoming_file(
     dest_path: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
+    let _close_guard_save = CloseGuardSaveGuard::new(state.inner().clone());
     if state.take_discarded_incoming(&id).await {
         return Err("Входящий файл уже был отклонён".to_string());
     }
@@ -346,6 +362,7 @@ async fn discard_unsaved_and_close(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
+    state.close_guard_cancel();
     // Best-effort cleanup: errors must not block close.
     let _ = state.discard_all_unsaved_incoming().await;
     let _ = state.reject_all_pending_pc_decisions().await;
@@ -360,7 +377,11 @@ async fn discard_unsaved_and_close(
 }
 
 #[command]
-async fn allow_window_close(app: tauri::AppHandle) -> Result<(), String> {
+async fn allow_window_close(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    state.close_guard_cancel();
     CLOSE_ALLOWED.store(true, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.close();
@@ -372,9 +393,25 @@ async fn allow_window_close(app: tauri::AppHandle) -> Result<(), String> {
 
 #[command]
 async fn ack_close_guard(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    state
-        .close_guard_last_ack_ms
-        .store(now_secs() * 1000, Ordering::SeqCst);
+    state.close_guard_ack();
+    Ok(())
+}
+
+#[command]
+async fn cancel_close_guard(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.close_guard_cancel();
+    Ok(())
+}
+
+#[command]
+async fn begin_close_guard_save(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.close_guard_begin_save();
+    Ok(())
+}
+
+#[command]
+async fn end_close_guard_save(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.close_guard_end_save();
     Ok(())
 }
 
@@ -757,12 +794,9 @@ fn start_background(state: AppState) {
 
             // ignore self
             let active_ip = recv_state.get_active_ip().await;
-            let mut own_ips = server::state::list_local_ipv4s();
+            let own_ips = server::state::list_local_ipv4s();
             if is_self_discovery_ip(&ip, &active_ip, &own_ips) {
                 continue;
-            }
-            if !active_ip.is_empty() && !own_ips.iter().any(|o| o == &active_ip) {
-                own_ips.push(active_ip.clone());
             }
 
             let now = now_secs();
@@ -821,6 +855,9 @@ pub fn run() {
                 discard_unsaved_and_close,
                 allow_window_close,
                 ack_close_guard,
+                cancel_close_guard,
+                begin_close_guard_save,
+                end_close_guard_save,
                 get_clipboard_history,
                 clear_clipboard_history,
                 set_clipboard_sync_enabled,
@@ -854,6 +891,7 @@ pub fn run() {
                             pending_pc_clipboard_count,
                         ) = state.close_guard_state().await;
                         if !has_unsaved {
+                            state.close_guard_cancel();
                             CLOSE_ALLOWED.store(true, Ordering::SeqCst);
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.close();
@@ -865,10 +903,9 @@ pub fn run() {
                             "pendingPcCount": pending_pc_count,
                             "pendingPcClipboardCount": pending_pc_clipboard_count,
                         });
-                        state
-                            .close_guard_last_ack_ms
-                            .store(now_secs() * 1000, Ordering::SeqCst);
+                        let generation = state.close_guard_begin_request();
                         if app.emit("close-requested", payload).is_err() {
+                            state.close_guard_cancel();
                             CLOSE_ALLOWED.store(true, Ordering::SeqCst);
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.close();
@@ -885,21 +922,29 @@ pub fn run() {
                                 if !still_has_unsaved {
                                     return;
                                 }
-                                let last_ack_ms = state_for_timeout
-                                    .close_guard_last_ack_ms
-                                    .load(Ordering::SeqCst);
-                                let now_ms = now_secs() * 1000;
-                                if now_ms.saturating_sub(last_ack_ms)
-                                    < CLOSE_GUARD_TIMEOUT_SECS * 1000
-                                {
+                                if !state_for_timeout.close_guard_is_active(generation) {
+                                    return;
+                                }
+                                let current_ms = now_ms();
+                                if !state_for_timeout.close_guard_fallback_due(
+                                    generation,
+                                    current_ms,
+                                    CLOSE_GUARD_TIMEOUT_SECS,
+                                    still_has_unsaved,
+                                ) {
                                     continue;
                                 }
-                                // Fallback: UI not responsive / did not ack within timeout.
+                                // Fallback only for a genuinely unresponsive UI:
+                                // no acks, no cancel, no save in progress.
+                                if !state_for_timeout.close_guard_is_active(generation) {
+                                    return;
+                                }
                                 let _ = state_for_timeout.discard_all_unsaved_incoming().await;
                                 let _ = state_for_timeout.reject_all_pending_pc_decisions().await;
                                 let _ = state_for_timeout
                                     .reject_all_pending_pc_clipboard_decisions()
                                     .await;
+                                state_for_timeout.close_guard_cancel();
                                 CLOSE_ALLOWED.store(true, Ordering::SeqCst);
                                 if let Some(w) = app_for_timeout.get_webview_window("main") {
                                     let _ = w.close();

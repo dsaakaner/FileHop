@@ -65,8 +65,20 @@
     let closeDialogPendingPcClipboard = 0;
     let closeDialogBusy = false;
     let closeDialogStatus = '';
+    let closeAckInterval: ReturnType<typeof setInterval> | null = null;
     async function ackCloseGuard() {
         try { await invoke('ack_close_guard'); } catch (_) {}
+    }
+    function startCloseAckLoop() {
+        stopCloseAckLoop();
+        void ackCloseGuard();
+        closeAckInterval = setInterval(() => { void ackCloseGuard(); }, 2000);
+    }
+    function stopCloseAckLoop() {
+        if (closeAckInterval) {
+            clearInterval(closeAckInterval);
+            closeAckInterval = null;
+        }
     }
     let clipboardHistory: ClipboardItem[] = [];
     let clipboardText = '';
@@ -467,23 +479,33 @@
                 const dot = name.lastIndexOf('.');
                 const ext = dot > 0 && dot < name.length - 1 ? name.slice(dot + 1) : undefined;
                 await ackCloseGuard();
-                const dest = await save({ defaultPath: name, filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : undefined });
-                await ackCloseGuard();
-                if (!dest) {
-                    closeDialogStatus = 'Сохранение пропущено. Несохранённые файлы остались в очереди.';
-                    await refreshIncomingQueueNow();
-                    const guard = await invoke<CloseGuardState>('get_close_guard_state');
-                    closeDialogIncoming = guard.incoming_count;
-                    closeDialogPendingPc = guard.pending_pc_count;
-                    closeDialogPendingPcClipboard = guard.pending_pc_clipboard_count;
-                    closeDialogBusy = false;
-                    return;
+                let savingMarked = false;
+                try {
+                    await invoke('begin_close_guard_save');
+                    savingMarked = true;
+                    const dest = await save({ defaultPath: name, filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : undefined });
+                    await ackCloseGuard();
+                    if (!dest) {
+                        closeDialogStatus = 'Сохранение пропущено. Несохранённые файлы остались в очереди.';
+                        await refreshIncomingQueueNow();
+                        const guard = await invoke<CloseGuardState>('get_close_guard_state');
+                        closeDialogIncoming = guard.incoming_count;
+                        closeDialogPendingPc = guard.pending_pc_count;
+                        closeDialogPendingPcClipboard = guard.pending_pc_clipboard_count;
+                        closeDialogBusy = false;
+                        return;
+                    }
+                    closeDialogStatus = 'Сохраняю: ' + name;
+                    await ackCloseGuard();
+                    await invoke('save_incoming_file', { id: item.id, destPath: dest });
+                    await ackCloseGuard();
+                    showToast('Файл сохранён', 'success');
+                } finally {
+                    if (savingMarked) {
+                        try { await invoke('end_close_guard_save'); } catch (_) {}
+                    }
+                    await ackCloseGuard();
                 }
-                closeDialogStatus = 'Сохраняю: ' + name;
-                await ackCloseGuard();
-                await invoke('save_incoming_file', { id: item.id, destPath: dest });
-                await ackCloseGuard();
-                showToast('Файл сохранён', 'success');
             }
             await refreshIncomingQueueNow();
             const guard = await invoke<CloseGuardState>('get_close_guard_state');
@@ -496,6 +518,7 @@
                 return;
             }
             closeDialogStatus = 'Закрываю...';
+            stopCloseAckLoop();
             await invoke('allow_window_close');
         } catch (e) {
             console.error('Close save error:', e);
@@ -509,6 +532,7 @@
         await ackCloseGuard();
         closeDialogBusy = true;
         closeDialogStatus = 'Отклоняю несохранённые файлы и ожидающие передачи...';
+        stopCloseAckLoop();
         try {
             await invoke('discard_unsaved_and_close');
         } catch (e) {
@@ -519,7 +543,8 @@
 
     async function handleCloseCancel() {
         if (closeDialogBusy) return;
-        await ackCloseGuard();
+        stopCloseAckLoop();
+        try { await invoke('cancel_close_guard'); } catch (_) {}
         closeDialogOpen = false;
         closeDialogStatus = '';
     }
@@ -742,7 +767,7 @@
                 closeDialogStatus = '';
                 closeDialogBusy = false;
                 closeDialogOpen = true;
-                await ackCloseGuard();
+                startCloseAckLoop();
                 await refreshIncomingQueueNow();
             });
 
@@ -762,6 +787,7 @@
             disposed = true;
             if (updateInterval) clearInterval(updateInterval);
             if (queueRefreshTimer) clearTimeout(queueRefreshTimer);
+            stopCloseAckLoop();
             mq.removeEventListener('change', handleSystemTheme);
             unlistenQueue?.();
             unlistenPcReq?.();
