@@ -462,6 +462,7 @@ pub async fn serve_mobile_page() -> Response {
         h1 { color: #2563eb; margin: 0 0 12px; font-size: 1.8rem; }
         p { margin: 0 0 8px; }
         .warning { background: #fff3cd; color: #7c5a00; padding: 10px 12px; border-radius: 8px; font-size: 0.85rem; margin-bottom: 14px; border: 1px solid #ffeeba; overflow-wrap: anywhere; }
+        .hint { font-size: 0.85rem; color: #52525b; margin: 6px 0 10px; overflow-wrap: anywhere; }
         label { display: block; font-weight: 600; margin: 12px 0 6px; }
         input[type="text"] { width: 100%; max-width: 280px; padding: 12px; font-size: 1.4rem; text-align: center; letter-spacing: 0.25rem; border: 2px solid #d4d4d8; border-radius: 8px; background: #fff; }
         input[type="file"] { width: 100%; margin: 8px 0 12px; padding: 10px; background: #fff; border-radius: 8px; border: 1px solid #d4d4d8; }
@@ -500,10 +501,15 @@ pub async fn serve_mobile_page() -> Response {
         <input type="text" maxlength="6" placeholder="000000" inputmode="numeric" id="code" autocomplete="one-time-code" />
         <label for="file">Файлы для отправки</label>
         <input type="file" id="file" multiple onchange="onFilesSelected()" />
+        <div id="queueHint" class="hint hidden"></div>
         <div id="sizeWarning" class="warning hidden"></div>
         <div class="actions">
             <button id="sendBtn" class="btn-primary" onclick="startUpload()">Отправить на ПК</button>
             <button id="cancelBtn" class="btn-secondary hidden" onclick="cancelUpload()">Отменить</button>
+        </div>
+        <div class="actions">
+            <button id="clearQueueBtn" class="btn-secondary" onclick="clearQueue()">Очистить список</button>
+            <button id="clearDoneBtn" class="btn-secondary" onclick="clearCompleted()">Удалить завершённые</button>
         </div>
         <div id="progressTrack" class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
         <div id="status"></div>
@@ -540,10 +546,10 @@ pub async fn serve_mobile_page() -> Response {
         }
 
         function fmtSize(bytes) {
-            if (bytes < 1024) return bytes + ' ?';
-            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' ??';
-            if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(2) + ' ??';
-            return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' ??';
+            if (bytes < 1024) return bytes + ' Б';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' КБ';
+            if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(2) + ' МБ';
+            return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' ГБ';
         }
 
         function stateLabel(state) {
@@ -595,9 +601,10 @@ pub async fn serve_mobile_page() -> Response {
         function setSendingUi(active) {
             sending = active;
             document.getElementById('sendBtn').disabled = active;
-            document.getElementById('file').disabled = active;
             document.getElementById('code').disabled = active;
             document.getElementById('cancelBtn').classList.toggle('hidden', !active);
+            document.getElementById('clearQueueBtn').disabled = active;
+            document.getElementById('clearDoneBtn').disabled = active;
             document.getElementById('progressTrack').style.display = active ? 'block' : 'none';
             if (!active) {
                 document.getElementById('progressFill').style.width = '0%';
@@ -605,22 +612,85 @@ pub async fn serve_mobile_page() -> Response {
             }
         }
 
-        function onFilesSelected() {
-            if (sending) return;
-            const files = Array.from(document.getElementById('file').files || []);
-            queue = files.map(f => ({ file: f, state: 'pending', message: '' }));
-            currentIndex = -1;
-            cancelRequested = false;
-            setStatus('', '');
-            renderList();
-            renderOverall();
+        function fileKey(file) {
+            return file.name + '|' + file.size + '|' + file.lastModified;
+        }
+
+        function setQueueHint(text) {
+            const el = document.getElementById('queueHint');
+            el.textContent = text || '';
+            el.classList.toggle('hidden', !text);
+        }
+
+        function updateSizeWarning() {
             const warn = document.getElementById('sizeWarning');
-            const tooBig = files.filter(f => f.size > MAX_UPLOAD_BYTES);
+            const tooBig = queue
+                .filter(i => i.file.size > MAX_UPLOAD_BYTES)
+                .map(i => i.file.name);
             if (tooBig.length > 0) {
-                warn.textContent = 'Файлы больше ' + Math.round(MAX_UPLOAD_BYTES / 1048576) + ' МБ будут отклонены сервером: ' + tooBig.map(f => f.name).join(', ');
+                warn.textContent = 'Файлы больше ' + Math.round(MAX_UPLOAD_BYTES / 1048576) + ' МБ будут отклонены сервером: ' + tooBig.join(', ');
                 warn.classList.remove('hidden');
             } else {
                 warn.classList.add('hidden');
+            }
+        }
+
+        function onFilesSelected() {
+            const input = document.getElementById('file');
+            const files = Array.from(input.files || []);
+            input.value = '';
+            if (files.length === 0) return;
+            const seen = new Set(queue.map(i => fileKey(i.file)));
+            const added = [];
+            const duplicates = [];
+            for (const file of files) {
+                const key = fileKey(file);
+                if (seen.has(key)) {
+                    duplicates.push(file.name);
+                    continue;
+                }
+                seen.add(key);
+                queue.push({ file: file, state: 'pending', message: '' });
+                added.push(file.name);
+            }
+            updateSizeWarning();
+            renderList();
+            renderOverall();
+            let hint = '';
+            if (added.length > 0) hint = 'Добавлено файлов: ' + added.length + '.';
+            if (duplicates.length > 0) {
+                hint += (hint ? ' ' : '') + 'Уже в списке: ' + duplicates.join(', ') + '.';
+            }
+            setQueueHint(hint);
+            if (!sending) setStatus('', '');
+        }
+
+        function clearQueue() {
+            if (sending) return;
+            queue = [];
+            currentIndex = -1;
+            cancelRequested = false;
+            document.getElementById('file').value = '';
+            setQueueHint('');
+            updateSizeWarning();
+            setStatus('', '');
+            renderList();
+            renderOverall();
+        }
+
+        function clearCompleted() {
+            if (sending) return;
+            const before = queue.length;
+            queue = queue.filter(i => i.state === 'pending');
+            const removed = before - queue.length;
+            updateSizeWarning();
+            renderList();
+            renderOverall();
+            if (removed > 0) {
+                setQueueHint('Удалено завершённых файлов: ' + removed + '.');
+                setStatus('', '');
+            } else {
+                setQueueHint('');
             }
         }
 
@@ -696,7 +766,7 @@ pub async fn serve_mobile_page() -> Response {
                 if (event.lengthComputable && event.total > 0) {
                     const percent = Math.min(100, Math.floor(event.loaded * 100 / event.total));
                     document.getElementById('progressFill').style.width = percent + '%';
-                    setStatus('Отправка файла ' + (next + 1) + ' из ' + queue.length + ': ' + item.file.name + ' (' + pct + '%)', 'info');
+                    setStatus('Отправка файла ' + (next + 1) + ' из ' + queue.length + ': ' + item.file.name + ' (' + percent + '%)', 'info');
                 } else {
                     document.getElementById('progressTrack').classList.add('indeterminate');
                 }
@@ -746,11 +816,11 @@ pub async fn serve_mobile_page() -> Response {
         function startUpload() {
             if (sending) return;
             const code = document.getElementById('code').value.trim();
-            const files = Array.from(document.getElementById('file').files || []);
             if (!/^\d{6}$/.test(code)) { setStatus('Введите 6-значный код доступа.', 'error'); return; }
-            if (files.length === 0) { setStatus('Выберите хотя бы один файл.', 'error'); return; }
-            if (queue.length !== files.length) onFilesSelected();
-            for (let i = 0; i < queue.length; i++) { queue[i].state = 'pending'; queue[i].message = ''; }
+            if (queue.length === 0) { setStatus('Выберите хотя бы один файл.', 'error'); return; }
+            if (!queue.some(i => i.state === 'pending')) {
+                for (let i = 0; i < queue.length; i++) { queue[i].state = 'pending'; queue[i].message = ''; }
+            }
             cancelRequested = false;
             activeCompleted = false;
             setSendingUi(true);
@@ -799,7 +869,7 @@ pub async fn serve_mobile_page() -> Response {
                 row.className = 'file-item';
                 const meta = document.createElement('div');
                 meta.className = 'file-meta';
-                meta.textContent = (item.source || 'unknown') + ' ? ' + fmtSize(item.size_bytes || 0);
+                meta.textContent = (item.source || 'unknown') + ' · ' + fmtSize(item.size_bytes || 0);
                 const pre = document.createElement('textarea');
                 pre.readOnly = true;
                 pre.rows = Math.min(6, Math.max(2, String(item.text || '').split('\n').length));

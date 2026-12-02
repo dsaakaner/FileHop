@@ -328,9 +328,19 @@ async fn mobile_page_contains_expected_russian_strings_without_mojibake() {
         "Буфер обмена",
         "Код доступа",
         "Файлы для отправки",
+        "Очистить список",
+        "Удалить завершённые",
     ] {
         assert!(html.contains(s), "mobile page missing: {s}");
     }
+    assert!(
+        !html.contains('\u{FFFD}'),
+        "mobile page contains U+FFFD replacement character"
+    );
+    assert!(
+        !html.contains("' ? '"),
+        "mobile page contains corrupted separator"
+    );
     let has_mojibake = {
         let mut count = 0usize;
         for ch in html.chars() {
@@ -348,6 +358,75 @@ async fn mobile_page_contains_expected_russian_strings_without_mojibake() {
     assert!(
         !has_mojibake,
         "mobile page contains mojibake question-mark runs"
+    );
+}
+
+#[test]
+fn metadata_strings_have_units_and_separators() {
+    let desktop = include_str!("../../src/routes/+page.svelte");
+    let mobile = include_str!("../src/server/handlers.rs");
+
+    let desktop_meta = desktop
+        .lines()
+        .find(|line| line.contains("class=\"notif-meta\"") && line.contains("item.size_bytes"))
+        .expect("desktop clipboard history meta line not found");
+    assert!(
+        desktop_meta.contains(" · ") && desktop_meta.contains(" Б "),
+        "desktop clipboard meta must use middle-dot separators and byte units: {desktop_meta}"
+    );
+    for bad in ["? ?", " ? ", "??"] {
+        assert!(
+            !desktop_meta.contains(bad),
+            "desktop clipboard meta contains corrupted placeholder {bad:?}: {desktop_meta}"
+        );
+    }
+    assert!(
+        !desktop.contains("toFixed(2)} MB"),
+        "desktop must not use English MB in user-visible text"
+    );
+
+    for unit in ["' Б'", "' КБ'", "' МБ'", "' ГБ'"] {
+        assert!(
+            mobile.contains(unit),
+            "mobile fmtSize is missing unit literal {unit}"
+        );
+    }
+    let mobile_meta = mobile
+        .lines()
+        .find(|line| line.contains("meta.textContent") && line.contains("item.size_bytes"))
+        .expect("mobile clipboard meta line not found");
+    assert!(
+        mobile_meta.contains("' · '"),
+        "mobile clipboard meta must use a middle-dot separator: {mobile_meta}"
+    );
+    assert!(
+        !mobile_meta.contains("' ? '") && !mobile_meta.contains("' ??'"),
+        "mobile clipboard meta contains corrupted placeholder: {mobile_meta}"
+    );
+}
+
+#[test]
+fn mobile_queue_is_additive_and_deduplicated() {
+    let mobile = include_str!("../src/server/handlers.rs");
+    assert!(
+        mobile.contains("queue.push({ file: file, state: 'pending', message: '' })"),
+        "new phone selections must append to the queue"
+    );
+    assert!(
+        !mobile.contains("queue = files.map"),
+        "phone selection must not replace the queue"
+    );
+    assert!(
+        mobile.contains("file.name + '|' + file.size + '|' + file.lastModified"),
+        "phone queue dedup key must use name, size and lastModified"
+    );
+    assert!(
+        mobile.contains("function clearQueue()") && mobile.contains("function clearCompleted()"),
+        "phone queue must expose clear and clear-completed actions"
+    );
+    assert!(
+        !mobile.contains("document.getElementById('file').disabled = active"),
+        "phone file input must stay enabled so new files can be added while sending"
     );
 }
 

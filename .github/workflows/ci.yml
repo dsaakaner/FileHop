@@ -32,30 +32,26 @@ jobs:
         run: npm ci
 
 
-      - name: Encoding guard (UTF-8 no BOM, no mojibake)
+      - name: Encoding guard (UTF-8 no BOM, no U+FFFD, no mojibake)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $paths = @(
-            'README.md',
-            'src-tauri/src/server/handlers.rs',
-            'src-tauri/src/server/state.rs',
-            'src-tauri/src/lib.rs',
-            'src/routes/+page.svelte',
-            'src-tauri/tests/router.rs'
-          )
+          $paths = @('README.md')
+          $paths += (Get-ChildItem -Path 'src','src-tauri/src','src-tauri/tests' -Recurse -File -Include *.svelte,*.ts,*.rs | ForEach-Object { $_.FullName })
           foreach ($p in $paths) {
             $b = [System.IO.File]::ReadAllBytes($p)
             if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) {
               throw "BOM found in $p"
             }
             $t = [System.Text.UTF8Encoding]::new($false, $true).GetString($b)
+            if ($t.Contains([char]0xFFFD)) { throw "U+FFFD replacement character found in $p" }
             if ([regex]::IsMatch($t, '\?{5,}')) { throw "Mojibake question-run found in $p" }
           }
           $readme = Get-Content README.md -Raw -Encoding UTF8
           if ($readme -notmatch '[\u0400-\u04FF]') { throw "README missing Cyrillic text" }
           $mobile = [System.IO.File]::ReadAllText('src-tauri/src/server/handlers.rs', [System.Text.UTF8Encoding]::new($false,$true))
           if ($mobile -notmatch 'Отправить на ПК') { throw "Mobile page missing expected Russian string" }
+          if ($mobile -notmatch 'Очистить список') { throw "Mobile page missing queue clear action" }
       - name: cargo fmt --check
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 

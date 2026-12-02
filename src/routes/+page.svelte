@@ -404,7 +404,7 @@
         clipboardBusy = true;
         try {
             await invoke('send_clipboard_to_device', { targetIp: clipboardTargetIp, text: clipboardText });
-            clipboardStatus = 'Текст Отправить на ПКОтклонить.';
+            clipboardStatus = 'Текст отправлен.';
             clipboardText = '';
             await refreshClipboardHistory();
         } catch (e) { clipboardStatus = String(e); }
@@ -542,7 +542,7 @@
             unlistenPcClipboard = await listen<ClipboardPcIncomingRequest>('pc-clipboard-request', (event) => {
                 if (disposed) return;
                 pcClipboardRequests = [...pcClipboardRequests, event.payload];
-                showToast('Запрос буфера отклонён', 'info');
+                showToast('Входящий текст из буфера', 'info');
             });
         })();
 
@@ -605,10 +605,10 @@
 <svelte:head>
     <style>
         :global(:root) { --transition-speed: 0.3s; --font-sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif; --font-mono: 'Cascadia Code', 'Fira Code', Consolas, monospace; }
-        :global(.theme-light) { --bg-app: #f8fafc; --bg-panel: #ffffff; --bg-panel-hover: #f1f5f9; --text-main: #0f172a; --text-muted: #64748b; --border-color: #e2e8f0; --primary: #6366f1; --primary-hover: #4f46e5; --primary-glow: rgba(99, 102, 241, 0.4); --success: #10b981; --error: #ef4444; --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05); --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1); --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1); }
-        :global(.theme-dark) { --bg-app: #0f172a; --bg-panel: #1e293b; --bg-panel-hover: #334155; --text-main: #f8fafc; --text-muted: #94a3b8; --border-color: #334155; --primary: #6366f1; --primary-hover: #4f46e5; --primary-glow: rgba(99, 102, 241, 0.4); --success: #10b981; --error: #ef4444; --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.3), 0 2px 4px -2px rgb(0 0 0 / 0.3); --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.5), 0 4px 6px -4px rgb(0 0 0 / 0.5); }
+        :global(.theme-light) { --bg-app: #f8fafc; --bg-panel: #ffffff; --bg-panel-hover: #f1f5f9; --text-main: #0f172a; --text-muted: #5b6b82; --border-color: #e2e8f0; --primary: #6366f1; --primary-hover: #4f46e5; --primary-glow: rgba(99, 102, 241, 0.4); --success: #10b981; --error: #ef4444; --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05); --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1); --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1); }
+        :global(.theme-dark) { --bg-app: #0f172a; --bg-panel: #1e293b; --bg-panel-hover: #334155; --text-main: #f8fafc; --text-muted: #a5b4c8; --border-color: #334155; --primary: #6366f1; --primary-hover: #4f46e5; --primary-glow: rgba(99, 102, 241, 0.4); --success: #10b981; --error: #ef4444; --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.3), 0 2px 4px -2px rgb(0 0 0 / 0.3); --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.5), 0 4px 6px -4px rgb(0 0 0 / 0.5); }
         :global(*, *::before, *::after) { box-sizing: border-box; }
-        :global(html, body) { margin: 0; width: 100%; max-width: 100%; overflow-x: hidden; }
+        :global(html, body) { margin: 0; width: 100%; max-width: 100%; height: 100%; overflow-x: hidden; }
         :global(body) { background: var(--bg-app); color: var(--text-main); font-family: var(--font-sans); overflow-y: hidden; transition: background-color var(--transition-speed) ease, color var(--transition-speed) ease; }
     </style>
 </svelte:head>
@@ -751,7 +751,7 @@
                         <div class="clipboard-history">
                             {#each clipboardHistory as item (item.id)}
                                 <div class="clipboard-item">
-                                    <div class="notif-meta">{item.source} ? {item.size_bytes} ? ? {new Date(item.created_at * 1000).toLocaleTimeString()}</div>
+                                    <div class="notif-meta">{item.source} · {item.size_bytes} Б · {new Date(item.created_at * 1000).toLocaleTimeString()}</div>
                                     <textarea class="input-field clipboard-text" rows="3" readonly>{item.text}</textarea>
                                     <div class="notif-actions row"><button class="btn-secondary" on:click={() => copyClipboardItem(item.text)}>Копировать</button></div>
                                 </div>
@@ -765,7 +765,7 @@
 
     {#if activeIncoming}
         <div class="notification" in:fly={{ y: 20, duration: 300 }}>
-            <div class="notif-header"><span class="notif-title">Входящий файл</span><span class="notif-size">{(activeIncoming.size / 1024 / 1024).toFixed(2)} MB</span></div>
+            <div class="notif-header"><span class="notif-title">Входящий файл</span><span class="notif-size">{(activeIncoming.size / 1024 / 1024).toFixed(2)} МБ</span></div>
             <div class="notif-filename">{activeIncoming.filename}</div>
             {#if activeIncoming.sender_ip}<div class="notif-meta">Источник: {activeIncoming.source === 'pc' ? 'ПК' : 'Телефон'} ({activeIncoming.sender_ip})</div>{/if}
             {#if incomingQueue.length > 1}<div class="notif-meta">В очереди: {incomingQueue.length}</div>{/if}
@@ -819,7 +819,7 @@
 
 {#each pcRequests as req (req.id)}
         <div class="notification pc-request" in:fly={{ y: 20, duration: 300 }}>
-            <div class="notif-header"><span class="notif-title">Запрос на передачу</span><span class="notif-size">{(req.size / 1024 / 1024).toFixed(2)} MB</span></div>
+            <div class="notif-header"><span class="notif-title">Запрос на передачу</span><span class="notif-size">{(req.size / 1024 / 1024).toFixed(2)} МБ</span></div>
             <div class="notif-filename">{req.filename}</div>
             <div class="notif-meta">От: {req.sender_name || 'Неизвестный ПК'} ({req.sender_ip})</div>
             <div class="notif-actions row">
@@ -833,12 +833,8 @@
 </div>
 
 <style>
-    :global(:root) { --transition-speed: 0.3s; --font-sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif; --font-mono: 'Cascadia Code', 'Fira Code', Consolas, monospace; }
-    :global(.theme-light) { --bg-app: #f8fafc; --bg-panel: #ffffff; --bg-panel-hover: #f1f5f9; --text-main: #0f172a; --text-muted: #64748b; --border-color: #e2e8f0; --primary: #6366f1; --primary-hover: #4f46e5; --primary-glow: rgba(99, 102, 241, 0.4); --success: #10b981; --error: #ef4444; --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05); --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1); --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1); }
-    :global(.theme-dark) { --bg-app: #0f172a; --bg-panel: #1e293b; --bg-panel-hover: #334155; --text-main: #f8fafc; --text-muted: #94a3b8; --border-color: #334155; --primary: #6366f1; --primary-hover: #4f46e5; --primary-glow: rgba(99, 102, 241, 0.4); --success: #10b981; --error: #ef4444; --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.3), 0 2px 4px -2px rgb(0 0 0 / 0.3); --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.5), 0 4px 6px -4px rgb(0 0 0 / 0.5); }
-    
-    .app-layout { display: flex; min-height: 100vh; height: 100vh; width: 100%; max-width: 100%; overflow-x: hidden; background: var(--bg-app); transition: background-color var(--transition-speed) ease; }
-    .sidebar { width: 240px; background: var(--bg-panel); border-right: 1px solid var(--border-color); display: flex; flex-direction: column; padding: 1.5rem 0; transition: background-color var(--transition-speed) ease, border-color var(--transition-speed) ease; }
+    .app-layout { display: flex; height: 100vh; min-height: 0; width: 100%; max-width: 100%; overflow: hidden; background: var(--bg-app); transition: background-color var(--transition-speed) ease; }
+    .sidebar { flex: 0 0 auto; width: 240px; background: var(--bg-panel); border-right: 1px solid var(--border-color); display: flex; flex-direction: column; padding: 1.5rem 0; transition: background-color var(--transition-speed) ease, border-color var(--transition-speed) ease; }
     .logo-section { padding: 0 1.5rem 1.5rem 1.5rem; border-bottom: 1px solid var(--border-color); margin-bottom: 1rem; display: flex; align-items: center; gap: 0.75rem; }
     .logo-icon { width: 36px; height: 36px; background: linear-gradient(135deg, var(--primary) 0%, #818cf8 100%); border-radius: 8px; display: flex; align-items: center; justify-content: center; color: white; box-shadow: var(--shadow-md); }
     .logo-section h1 { margin: 0; font-size: 1.25rem; font-weight: 700; color: var(--text-main); letter-spacing: -0.025em; }
@@ -846,9 +842,10 @@
     .nav-menu button { display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem 1rem; background: transparent; border: none; border-radius: 8px; color: var(--text-muted); font-size: 0.9rem; font-weight: 500; cursor: pointer; transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1); text-align: left; outline: none; }
     .nav-menu button:hover { background: var(--bg-panel-hover); color: var(--text-main); }
     .nav-menu button.active { background: var(--primary); color: white; box-shadow: var(--shadow-md); }
-    .main-content { flex: 1; min-width: 0; padding: 2rem; overflow-y: auto; overflow-x: hidden; background: var(--bg-app); transition: background-color var(--transition-speed) ease; }
+    .main-content { flex: 1; min-width: 0; min-height: 0; padding: 2rem; overflow-y: auto; overflow-x: hidden; background: var(--bg-app); transition: background-color var(--transition-speed) ease; }
     .panel { background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 16px; padding: 2rem; max-width: 700px; width: 100%; margin: 0 auto; box-shadow: var(--shadow-md); transition: background-color var(--transition-speed) ease, border-color var(--transition-speed) ease, box-shadow var(--transition-speed) ease; overflow-wrap: anywhere; }
     .panel h2 { margin: 0 0 1.5rem 0; font-size: 1.5rem; font-weight: 700; color: var(--text-main); letter-spacing: -0.025em; }
+    .panel h3 { color: var(--text-main); }
     .center-panel { display: flex; flex-direction: column; align-items: center; text-align: center; }
     .toggle-container { display: flex; gap: 0.5rem; margin-bottom: 2rem; background: var(--bg-app); padding: 0.375rem; border-radius: 12px; border: 1px solid var(--border-color); }
     .toggle-container button { display: flex; align-items: center; justify-content: center; gap: 0.5rem; flex: 1; padding: 0.75rem 1rem; background: transparent; border: none; border-radius: 8px; color: var(--text-muted); font-size: 0.9rem; font-weight: 500; cursor: pointer; transition: all 0.2s ease; outline: none; }
@@ -915,7 +912,7 @@
     .full-width { width: 100%; margin-top: 0.75rem; }
     .notification { position: fixed; bottom: 2rem; right: 2rem; width: min(320px, calc(100vw - 2rem)); background: var(--bg-panel); border: 1px solid var(--border-color); border-left: 4px solid var(--primary); border-radius: 12px; padding: 1.25rem; box-shadow: var(--shadow-lg); z-index: 100; }
     .notif-header { display: flex; justify-content: space-between; margin-bottom: 0.5rem; }
-    .notif-title { font-weight: 600; }
+    .notif-title { font-weight: 600; color: var(--text-main); }
     .notif-size { font-size: 0.85rem; color: var(--text-muted); }
     .notif-filename { font-size: 0.9rem; color: var(--text-muted); overflow-wrap: anywhere; word-break: break-word; margin-bottom: 0.5rem; }
     .notif-meta { font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.5rem; }
@@ -925,14 +922,14 @@
     .pc-request { bottom: 2rem; left: 2rem; right: auto; border-left-color: #f59e0b; width: min(320px, calc(100vw - 2rem)); }
     .close-overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); display: flex; align-items: center; justify-content: center; padding: 1rem; z-index: 1200; }
     .close-dialog { width: min(560px, 100%); background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 16px; padding: 1.5rem; box-shadow: var(--shadow-lg); }
-    .close-dialog h3 { margin: 0 0 0.75rem 0; font-size: 1.25rem; }
+    .close-dialog h3 { margin: 0 0 0.75rem 0; font-size: 1.25rem; color: var(--text-main); }
     .close-text { margin: 0 0 1rem 0; color: var(--text-muted); line-height: 1.5; overflow-wrap: anywhere; }
     .close-status { margin: 0 0 1rem 0; font-size: 0.9rem; color: var(--text-main); overflow-wrap: anywhere; }
     .close-actions { display: flex; gap: 0.75rem; flex-wrap: wrap; }
     .close-actions button { flex: 1 1 140px; }
     .clipboard-card { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--border-color); }
     .clipboard-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.5rem; }
-    .clipboard-head h3 { margin: 0; font-size: 1.1rem; }
+    .clipboard-head h3 { margin: 0; font-size: 1.1rem; color: var(--text-main); }
     .clipboard-indicator { font-size: 0.75rem; padding: 0.2rem 0.55rem; border-radius: 999px; background: var(--bg-panel-hover); color: var(--text-muted); border: 1px solid var(--border-color); }
     .clipboard-indicator.on { color: var(--success); border-color: rgba(16,185,129,0.35); }
     .clipboard-history { margin-top: 1rem; display: flex; flex-direction: column; gap: 0.75rem; }
@@ -954,11 +951,11 @@
     .toast-info { border-left: 4px solid var(--primary); color: var(--primary); }
 
     @media (max-width: 900px) {
-        .app-layout { flex-direction: column; height: auto; min-height: 100vh; }
-        .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border-color); padding: 1rem 0; }
+        .app-layout { flex-direction: column; height: 100vh; min-height: 0; }
+        .sidebar { flex: 0 0 auto; width: 100%; border-right: none; border-bottom: 1px solid var(--border-color); padding: 1rem 0; }
         .nav-menu { flex-direction: row; flex-wrap: wrap; }
         .nav-menu button { flex: 1 1 140px; justify-content: center; }
-        .main-content { overflow-y: visible; padding: 1rem; }
+        .main-content { overflow-y: auto; min-height: 0; padding: 1rem; }
         .notification, .transfer-progress { left: 1rem; right: 1rem; width: auto; max-width: none; }
         .pc-request { left: 1rem; right: 1rem; }
     }
