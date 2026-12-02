@@ -20,7 +20,7 @@
         TransferProgressPayload
     } from '$lib/types';
 
-    let activeTab: 'devices' | 'qr' | 'settings' = 'devices';
+    let activeTab: 'devices' | 'qr' | 'clipboard' | 'settings' = 'devices';
     let qrMode: 'receive' | 'send' = 'receive';
     let qrCode = '---';
     let qrDataUrl = '';
@@ -171,7 +171,7 @@
             selectedFileName = targetPath.split(/[\\/]/).pop() || 'file';
             sendUrl = `http://${localIp}:7431/download?token=${token}`;
             await generateSendQR();
-            sendStatus = 'Готово. Отсканируйте QR-код телефоном.';
+            sendStatus = 'Готово. Отсканируйте QR-код на другом устройстве.';
             showToast('Файл готов к отправке', 'success');
         } catch (err) {
             sendStatus = 'Ошибка: ' + err;
@@ -334,11 +334,13 @@
     async function requestEnableClipboard() {
         if (!settings) return;
         if (settings.clipboard_warning_ack) {
+            clipboardBusy = true;
             try {
                 settings = await invoke<AppSettings>('set_clipboard_sync_enabled', { enabled: true, ackWarning: true });
-                clipboardStatus = 'Синхронизация буфера отключена.';
+                clipboardStatus = 'Синхронизация буфера включена.';
                 await refreshClipboardHistory();
             } catch (e) { clipboardStatus = String(e); }
+            finally { clipboardBusy = false; }
             return;
         }
         clipboardWarningOpen = true;
@@ -349,7 +351,7 @@
         try {
             settings = await invoke<AppSettings>('set_clipboard_sync_enabled', { enabled: true, ackWarning: true });
             clipboardWarningOpen = false;
-            clipboardStatus = 'Синхронизация буфера отключена.';
+            clipboardStatus = 'Синхронизация буфера включена.';
             await refreshClipboardHistory();
         } catch (e) { clipboardStatus = String(e); }
         finally { clipboardBusy = false; }
@@ -360,7 +362,7 @@
         clipboardBusy = true;
         try {
             settings = await invoke<AppSettings>('set_clipboard_sync_enabled', { enabled: false, ackWarning: false });
-            clipboardStatus = 'Синхронизация буфера отключена.';
+            clipboardStatus = 'Синхронизация буфера выключена.';
         } catch (e) { clipboardStatus = String(e); }
         finally { clipboardBusy = false; }
     }
@@ -375,17 +377,24 @@
         finally { clipboardBusy = false; }
     }
 
-    async function pushClipboardTextDesktop() {
+    async function saveClipboardText() {
         const text = clipboardText;
-        if (!text) { clipboardStatus = 'Введите текст для отправки.'; return; }
+        if (!text.trim()) { clipboardStatus = 'Введите текст для сохранения.'; return; }
         clipboardBusy = true;
         try {
             await invoke('push_clipboard_text', { text });
             clipboardText = '';
-            clipboardStatus = 'Текст добавлен в локальный буфер.';
+            clipboardStatus = 'Текст сохранён в буфере.';
             await refreshClipboardHistory();
         } catch (e) { clipboardStatus = String(e); }
         finally { clipboardBusy = false; }
+    }
+
+    function clipboardSourceLabel(source: string): string {
+        if (!source) return 'Неизвестный источник';
+        const [kind, ip] = source.split(':');
+        const base = kind === 'desktop' ? 'Этот компьютер' : kind === 'pc' ? 'Компьютер' : kind === 'phone' ? 'Телефон' : 'Устройство';
+        return ip ? `${base} (${ip})` : base;
     }
 
     async function copyClipboardItem(text: string) {
@@ -398,13 +407,13 @@
         } catch (_) { clipboardStatus = 'Не удалось скопировать. Выделите текст вручную.'; }
     }
 
-    async function sendClipboardToPc() {
-        if (!clipboardTargetIp) { clipboardStatus = 'Выберите получателя.'; return; }
-        if (!clipboardText) { clipboardStatus = 'Введите текст для отправки.'; return; }
+    async function sendClipboardToDevice() {
+        if (!clipboardTargetIp) { clipboardStatus = 'Выберите устройство-получатель.'; return; }
+        if (!clipboardText.trim()) { clipboardStatus = 'Введите текст для отправки.'; return; }
         clipboardBusy = true;
         try {
             await invoke('send_clipboard_to_device', { targetIp: clipboardTargetIp, text: clipboardText });
-            clipboardStatus = 'Текст отправлен.';
+            clipboardStatus = 'Текст отправлен на устройство.';
             clipboardText = '';
             await refreshClipboardHistory();
         } catch (e) { clipboardStatus = String(e); }
@@ -416,7 +425,7 @@
             const applied = await invoke<boolean>('respond_pc_clipboard', { id, accepted });
             pcClipboardRequests = pcClipboardRequests.filter(r => r.id !== id);
             if (applied) {
-                if (accepted) { await refreshClipboardHistory(); clipboardStatus = 'Текст принят.'; }
+                if (accepted) { await refreshClipboardHistory(); clipboardStatus = 'Текст получен из буфера.'; }
                 else { clipboardStatus = 'Текст отклонён.'; }
             } else {
                 clipboardStatus = 'Ответ уже не актуален: запрос завершился таймаутом или был обработан.';
@@ -638,6 +647,12 @@
                 </svg>
                 <span>QR-код</span>
             </button>
+            <button class:active={activeTab === 'clipboard'} on:click={() => { activeTab = 'clipboard'; refreshClipboardHistory(); }}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3"/>
+                </svg>
+                <span>Буфер обмена</span>
+            </button>
             <button class:active={activeTab === 'settings'} on:click={() => activeTab = 'settings'}>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -655,8 +670,8 @@
                     <div class="empty-state" in:fade={{ duration: 300 }}>
                         <div class="empty-icon"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg></div>
                         <p class="empty-title">Поиск устройств...</p>
-                        <p class="empty-subtitle">Убедитесь, что FileHop запущен на целевом ПК</p>
-                        <details class="troubleshoot"><summary>Не видите нужное устройство?</summary><ul><li>Убедитесь, что FileHop запущен на целевом ПК.</li><li>Проверьте, что сеть в Windows настроена как <strong>Частная</strong> (Параметры → Сеть и Интернет → Свойства).</li><li>Разрешите FileHop в Брандмауэре Защитника Windows.</li></ul></details>
+                        <p class="empty-subtitle">Убедитесь, что FileHop запущен на целевом компьютере</p>
+                        <details class="troubleshoot"><summary>Не видите нужное устройство?</summary><ul><li>Убедитесь, что FileHop запущен на целевом компьютере.</li><li>Проверьте, что сеть в Windows настроена как <strong>Частная</strong> (Параметры → Сеть и Интернет → Свойства).</li><li>Разрешите FileHop в Брандмауэре Защитника Windows.</li></ul></details>
                     </div>
                 {:else}
                     <ul class="device-list">{#each devices as device (device.ip)}<li class="device-item" in:fly={{ y: 10, duration: 200 }}><div class="device-info"><div class="device-header"><span class="device-name">{device.name}</span><div class="status-dot" title="Устройство доступно"></div></div><span class="device-ip">{device.ip}</span></div><button class="btn-primary" on:click={() => sendFileToDevice(device.ip)} disabled={transferProgress.visible}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2L15 22 11 13 2 9z"/></svg>Отправить файл</button></li>{/each}</ul>
@@ -666,8 +681,8 @@
             <div class="panel center-panel" in:fade={{ duration: 200 }}>
                 <h2>Мобильное подключение</h2>
                 <div class="toggle-container">
-                    <button class:active={qrMode === 'receive'} on:click={() => { qrMode = 'receive'; qrDataUrl = ''; selectedFileName = ''; sendStatus = ''; generateQR(); }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Получить с телефона</button>
-                    <button class:active={qrMode === 'send'} on:click={() => { qrMode = 'send'; qrDataUrl = ''; selectedFileName = ''; sendStatus = ''; }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>Отправить на телефон</button>
+                    <button class:active={qrMode === 'receive'} on:click={() => { qrMode = 'receive'; qrDataUrl = ''; selectedFileName = ''; sendStatus = ''; generateQR(); }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Получить с устройства</button>
+                    <button class:active={qrMode === 'send'} on:click={() => { qrMode = 'send'; qrDataUrl = ''; selectedFileName = ''; sendStatus = ''; }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>Отправить на устройство</button>
                 </div>
                 {#if qrMode === 'receive'}
                     {#if qrError}<div class="error-state" in:fade><p>{qrError}</p></div>
@@ -678,7 +693,7 @@
                 {:else}
                     <div class="send-mode" class:drag-over={isDragging} in:fade={{ duration: 300 }}>
                         {#if selectedFileName}
-                            <div class="file-selected" in:fly={{ y: 10, duration: 200 }}><div class="file-icon"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div><p class="file-name">{selectedFileName}</p><p class="file-hint">Отсканируйте QR-код телефоном для скачивания</p></div>
+                            <div class="file-selected" in:fly={{ y: 10, duration: 200 }}><div class="file-icon"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div><p class="file-name">{selectedFileName}</p><p class="file-hint">Отсканируйте QR-код на другом устройстве, чтобы скачать файл</p></div>
                             {#if qrDataUrl}<div class="qr-container" in:fade={{ duration: 300 }}><img src={qrDataUrl} alt="QR Code" /></div>{/if}
                             {#if sendUrl}
                                 <div class="link-block">
@@ -699,6 +714,99 @@
                     </div>
                 {/if}
             </div>
+                {:else if activeTab === 'clipboard'}
+            <div class="panel" in:fade={{ duration: 200 }}>
+                <h2>Буфер обмена</h2>
+                {#if !settings}
+                    <div class="loading"><div class="spinner"></div><p>Загрузка настроек...</p></div>
+                {:else}
+                    <div class="clipboard-head">
+                        <p class="panel-hint" style="margin:0;">Только текст, локальная сеть без шифрования. Включайте только в доверенной сети.</p>
+                        {#if settings.clipboard_sync_enabled}
+                            <span class="clipboard-indicator on">Включён</span>
+                        {:else}
+                            <span class="clipboard-indicator">Выключен</span>
+                        {/if}
+                    </div>
+                    <div class="notif-actions row" style="margin-top:1rem;">
+                        {#if settings.clipboard_sync_enabled}
+                            <button class="btn-secondary" on:click={disableClipboard} disabled={clipboardBusy}>Выключить</button>
+                        {:else}
+                            <button class="btn-primary" on:click={requestEnableClipboard} disabled={clipboardBusy}>Включить</button>
+                        {/if}
+                    </div>
+
+                    {#if settings.clipboard_sync_enabled}
+                        <div class="form-group" style="margin-top:1rem;">
+                            <label for="clipboardText">Текст</label>
+                            <textarea id="clipboardText" class="input-field" rows="4" bind:value={clipboardText} placeholder="Введите текст..."></textarea>
+                        </div>
+                        <div class="notif-actions row">
+                            <button class="btn-primary" on:click={saveClipboardText} disabled={clipboardBusy || !clipboardText.trim()}>Сохранить в буфер</button>
+                        </div>
+                        <div class="form-group" style="margin-top:1rem;">
+                            <label for="clipboardTarget">Устройство-получатель</label>
+                            <select id="clipboardTarget" class="input-field" bind:value={clipboardTargetIp} disabled={clipboardBusy || devices.length === 0}>
+                                {#if devices.length === 0}
+                                    <option value="">Устройства не найдены</option>
+                                {:else}
+                                    <option value="">Выберите устройство</option>
+                                    {#each devices as d (d.ip)}<option value={d.ip}>{d.name} ({d.ip})</option>{/each}
+                                {/if}
+                            </select>
+                            {#if devices.length === 0}<span class="hint">Проверьте, что FileHop запущен на другом устройстве в этой сети.</span>{/if}
+                        </div>
+                        <button class="btn-secondary full-width" on:click={sendClipboardToDevice} disabled={clipboardBusy || !clipboardTargetIp || !clipboardText.trim()}>Отправить на устройство…</button>
+                    {:else}
+                        <div class="empty-state" in:fade={{ duration: 200 }}>
+                            <div class="empty-icon"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3"/></svg></div>
+                            <p class="empty-title">Буфер обмена выключен</p>
+                            <p class="empty-subtitle">Включите буфер, чтобы сохранять текст и обмениваться им между устройствами в доверенной сети.</p>
+                        </div>
+                    {/if}
+
+                    {#if clipboardStatus}<p class="status-message">{clipboardStatus}</p>{/if}
+
+                    {#if pcClipboardRequests.length > 0}
+                        <div class="clipboard-card">
+                            <div class="clipboard-head">
+                                <h3>Входящий текст</h3>
+                                <span class="clipboard-indicator on">{pcClipboardRequests.length}</span>
+                            </div>
+                            <p class="panel-hint">Подтвердите получение текста от другого устройства.</p>
+                            {#each pcClipboardRequests as req (req.id)}
+                                <div class="clipboard-item" style="margin-top:0.75rem;">
+                                    <div class="notif-meta">От: {req.sender_name || req.sender_ip} ({req.sender_ip}) · {req.size_bytes} Б</div>
+                                    <textarea class="input-field clipboard-text" rows="4" readonly>{req.preview}</textarea>
+                                    <div class="notif-actions row"><button class="btn-primary" on:click={() => respondPcClipboard(req.id, true)}>Принять</button><button class="btn-secondary" on:click={() => respondPcClipboard(req.id, false)}>Отклонить</button></div>
+                                </div>
+                            {/each}
+                        </div>
+                    {/if}
+
+                    <div class="clipboard-card">
+                        <div class="clipboard-head">
+                            <h3>История буфера</h3>
+                            <button class="btn-secondary small-btn" on:click={clearClipboardHistory} disabled={clipboardBusy || clipboardHistory.length === 0}>Очистить историю</button>
+                        </div>
+                        {#if !settings.clipboard_sync_enabled}
+                            <p class="panel-hint">История недоступна, пока буфер выключен.</p>
+                        {:else if clipboardHistory.length === 0}
+                            <p class="panel-hint">История буфера пуста.</p>
+                        {:else}
+                            <div class="clipboard-history">
+                                {#each clipboardHistory as item (item.id)}
+                                    <div class="clipboard-item">
+                                        <div class="notif-meta">{clipboardSourceLabel(item.source)} · {item.size_bytes} Б · {new Date(item.created_at * 1000).toLocaleTimeString()}</div>
+                                        <textarea class="input-field clipboard-text" rows="3" readonly>{item.text}</textarea>
+                                        <div class="notif-actions row"><button class="btn-secondary" on:click={() => copyClipboardItem(item.text)}>Копировать</button></div>
+                                    </div>
+                                {/each}
+                            </div>
+                        {/if}
+                    </div>
+                {/if}
+            </div>
                 {:else if activeTab === 'settings'}
             <div class="panel" in:fade={{ duration: 200 }}>
                 <h2>Настройки</h2>
@@ -706,59 +814,7 @@
                 <div class="form-group"><label for="manualIp">Ручной IP-адрес</label><input id="manualIp" type="text" bind:value={manualIp} placeholder="192.168.1.100" class="input-field" /><span class="hint">Используйте, если устройство не находится автоматически (VPN/WSL)</span></div>
                 <p class="auto-save-hint">Настройки сохраняются автоматически</p>
 
-                <div class="clipboard-card">
-                    <div class="clipboard-head">
-                        <h3>Буфер обмена</h3>
-                        {#if settings?.clipboard_sync_enabled}
-                            <span class="clipboard-indicator on">Включён</span>
-                        {:else}
-                            <span class="clipboard-indicator">Выключен</span>
-                        {/if}
-                    </div>
-                    <p class="hint">Передаёт только текст по локальной сети без шифрования. Включайте только в доверенной сети.</p>
-                    <div class="notif-actions row">
-                        {#if settings?.clipboard_sync_enabled}
-                            <button class="btn-secondary" on:click={disableClipboard} disabled={clipboardBusy}>Выключить</button>
-                        {:else}
-                            <button class="btn-primary" on:click={requestEnableClipboard} disabled={clipboardBusy}>Включить</button>
-                        {/if}
-                        <button class="btn-secondary" on:click={clearClipboardHistory} disabled={clipboardBusy}>Очистить историю</button>
-                    </div>
-
-                    {#if settings?.clipboard_sync_enabled}
-                        <div class="form-group" style="margin-top:1rem;">
-                            <label for="clipboardText">Текст</label>
-                            <textarea id="clipboardText" class="input-field" rows="4" bind:value={clipboardText} placeholder="Введите текст для отправки..."></textarea>
-                        </div>
-                        <div class="notif-actions row">
-                            <button class="btn-primary" on:click={pushClipboardTextDesktop} disabled={clipboardBusy}>Добавить в историю</button>
-                            <button class="btn-secondary" on:click={sendClipboardToPc} disabled={clipboardBusy || devices.length === 0}>Отправить на ПК</button>
-                        </div>
-                        {#if devices.length > 0}
-                            <div class="form-group" style="margin-top:0.75rem;">
-                                <label for="clipboardTarget">Получатель для ПК-ПК</label>
-                                <select id="clipboardTarget" class="input-field" bind:value={clipboardTargetIp}>
-                                    <option value="">Выберите устройство</option>
-                                    {#each devices as d (d.ip)}<option value={d.ip}>{d.name} ({d.ip})</option>{/each}
-                                </select>
-                            </div>
-                        {/if}
-                    {/if}
-
-                    {#if clipboardStatus}<p class="status-message">{clipboardStatus}</p>{/if}
-
-                    {#if clipboardHistory.length > 0}
-                        <div class="clipboard-history">
-                            {#each clipboardHistory as item (item.id)}
-                                <div class="clipboard-item">
-                                    <div class="notif-meta">{item.source} · {item.size_bytes} Б · {new Date(item.created_at * 1000).toLocaleTimeString()}</div>
-                                    <textarea class="input-field clipboard-text" rows="3" readonly>{item.text}</textarea>
-                                    <div class="notif-actions row"><button class="btn-secondary" on:click={() => copyClipboardItem(item.text)}>Копировать</button></div>
-                                </div>
-                            {/each}
-                        </div>
-                    {/if}
-                </div>
+                <p class="panel-hint">Буфер обмена управляется на отдельной вкладке. <button class="btn-secondary small-btn" on:click={() => { activeTab = 'clipboard'; refreshClipboardHistory(); }}>Открыть буфер</button></p>
             </div>
         {/if}
     </main>
@@ -767,7 +823,7 @@
         <div class="notification" in:fly={{ y: 20, duration: 300 }}>
             <div class="notif-header"><span class="notif-title">Входящий файл</span><span class="notif-size">{(activeIncoming.size / 1024 / 1024).toFixed(2)} МБ</span></div>
             <div class="notif-filename">{activeIncoming.filename}</div>
-            {#if activeIncoming.sender_ip}<div class="notif-meta">Источник: {activeIncoming.source === 'pc' ? 'ПК' : 'Телефон'} ({activeIncoming.sender_ip})</div>{/if}
+            {#if activeIncoming.sender_ip}<div class="notif-meta">Источник: {activeIncoming.source === 'pc' ? 'Компьютер' : 'Телефон'} ({activeIncoming.sender_ip})</div>{/if}
             {#if incomingQueue.length > 1}<div class="notif-meta">В очереди: {incomingQueue.length}</div>{/if}
             <div class="notif-actions">
                 <button class="btn-primary full-width" on:click={handleSave} disabled={saveStatus !== ''}>{saveStatus || 'Сохранить как...'}</button>
@@ -788,22 +844,13 @@
     </div>
 {/if}
 
-{#each pcClipboardRequests as req (req.id)}
-    <div class="notification pc-request" in:fly={{ y: 20 }}>
-        <div class="notif-header"><span class="notif-title">Входящий текст</span><span class="notif-size">{req.size_bytes} Б</span></div>
-        <div class="notif-meta">От: {req.sender_name || req.sender_ip} ({req.sender_ip})</div>
-        <textarea class="input-field clipboard-text" rows="4" readonly>{req.preview}</textarea>
-        <div class="notif-actions row"><button class="btn-primary" on:click={() => respondPcClipboard(req.id, true)}>Принять</button><button class="btn-secondary" on:click={() => respondPcClipboard(req.id, false)}>Отклонить</button></div>
-    </div>
-{/each}
-
 {#if closeDialogOpen}
     <div class="close-overlay" in:fade={{ duration: 120 }} out:fade={{ duration: 120 }}>
         <div class="close-dialog" role="dialog" aria-modal="true">
             <h3>Несохранённые файлы</h3>
             <p class="close-text">
                 {#if closeDialogIncoming > 0}Несохранённые входящие файлы: {closeDialogIncoming}. {/if}
-                {#if closeDialogPendingPc > 0}Ожидающие подтверждения ПК-передачи: {closeDialogPendingPc}. {/if}
+                {#if closeDialogPendingPc > 0}Ожидающие подтверждения передачи между компьютерами: {closeDialogPendingPc}. {/if}
                 {#if closeDialogPendingPcClipboard > 0}Ожидающие подтверждения текста из буфера: {closeDialogPendingPcClipboard}. {/if}
                 Выберите действие перед закрытием.
             </p>
@@ -821,7 +868,7 @@
         <div class="notification pc-request" in:fly={{ y: 20, duration: 300 }}>
             <div class="notif-header"><span class="notif-title">Запрос на передачу</span><span class="notif-size">{(req.size / 1024 / 1024).toFixed(2)} МБ</span></div>
             <div class="notif-filename">{req.filename}</div>
-            <div class="notif-meta">От: {req.sender_name || 'Неизвестный ПК'} ({req.sender_ip})</div>
+            <div class="notif-meta">От: {req.sender_name || 'Неизвестный компьютер'} ({req.sender_ip})</div>
             <div class="notif-actions row">
                 <button class="btn-primary" on:click={() => respondPcRequest(req.id, true)}>Принять</button>
                 <button class="btn-secondary" on:click={() => respondPcRequest(req.id, false)}>Отклонить</button>
@@ -928,6 +975,7 @@
     .close-actions { display: flex; gap: 0.75rem; flex-wrap: wrap; }
     .close-actions button { flex: 1 1 140px; }
     .clipboard-card { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--border-color); }
+    .panel-hint { margin-top: 1rem; font-size: 0.85rem; color: var(--text-muted); line-height: 1.5; }
     .clipboard-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.5rem; }
     .clipboard-head h3 { margin: 0; font-size: 1.1rem; color: var(--text-main); }
     .clipboard-indicator { font-size: 0.75rem; padding: 0.2rem 0.55rem; border-radius: 999px; background: var(--bg-panel-hover); color: var(--text-muted); border: 1px solid var(--border-color); }

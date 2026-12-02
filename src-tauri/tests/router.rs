@@ -319,7 +319,7 @@ async fn mobile_page_contains_expected_russian_strings_without_mojibake() {
         .unwrap();
     let html = String::from_utf8(body.to_vec()).unwrap();
     for s in [
-        "Отправить на ПК",
+        "Отправить файлы",
         "Отменить",
         "Ожидание",
         "Отправка",
@@ -330,6 +330,8 @@ async fn mobile_page_contains_expected_russian_strings_without_mojibake() {
         "Файлы для отправки",
         "Очистить список",
         "Удалить завершённые",
+        "Отправить в буфер",
+        "Получить из буфера",
     ] {
         assert!(html.contains(s), "mobile page missing: {s}");
     }
@@ -427,6 +429,82 @@ fn mobile_queue_is_additive_and_deduplicated() {
     assert!(
         !mobile.contains("document.getElementById('file').disabled = active"),
         "phone file input must stay enabled so new files can be added while sending"
+    );
+}
+
+#[test]
+fn ui_terminology_avoids_device_specific_button_labels() {
+    let desktop = include_str!("../../src/routes/+page.svelte");
+    let mobile = include_str!("../src/server/handlers.rs");
+
+    for source in [desktop, mobile] {
+        for bad in [
+            ">Отправить на ПК<",
+            ">Отправить на телефон<",
+            ">Отправить текст на ПК<",
+            ">Получить текст с ПК<",
+        ] {
+            assert!(
+                !source.contains(bad),
+                "forbidden device-specific button label found: {bad}"
+            );
+        }
+    }
+    for required in [
+        ">Сохранить в буфер<",
+        ">Отправить на устройство…<",
+        ">Открыть буфер<",
+    ] {
+        assert!(
+            desktop.contains(required),
+            "desktop clipboard action missing: {required}"
+        );
+    }
+    for required in [">Отправить в буфер<", ">Получить из буфера<"] {
+        assert!(
+            mobile.contains(required),
+            "mobile clipboard action missing: {required}"
+        );
+    }
+    for status in [
+        "Текст сохранён в буфере.",
+        "Текст отправлен на устройство.",
+        "Текст получен из буфера.",
+        "Текст скопирован.",
+    ] {
+        assert!(
+            desktop.contains(status),
+            "desktop clipboard status missing: {status}"
+        );
+    }
+    for status in ["Текст сохранён в буфере.", "Текст получен из буфера."]
+    {
+        assert!(
+            mobile.contains(status),
+            "mobile clipboard status missing: {status}"
+        );
+    }
+    assert_eq!(
+        desktop.matches("id=\"clipboardText\"").count(),
+        1,
+        "clipboard text input must live in exactly one tab"
+    );
+    assert_eq!(
+        desktop.matches("id=\"clipboardTarget\"").count(),
+        1,
+        "clipboard target selector must live in exactly one tab"
+    );
+    assert!(
+        desktop.contains("activeTab === 'clipboard'"),
+        "desktop must expose a dedicated clipboard tab"
+    );
+    assert!(
+        desktop.contains("function clipboardSourceLabel("),
+        "desktop clipboard history must map source labels"
+    );
+    assert!(
+        mobile.contains("function clipSourceLabel(") && !mobile.contains("'unknown'"),
+        "mobile clipboard history must map source labels"
     );
 }
 

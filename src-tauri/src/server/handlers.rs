@@ -174,7 +174,7 @@ async fn drain_multipart(mut multipart: Multipart) {
     }
 }
 
-/// Загрузка файла с другого ПК. Требуется заголовок протокола новой версии;
+/// Загрузка файла с другого устройства. Требуется заголовок протокола новой версии;
 /// старые клиенты (v0.1.1 и ниже) получают явный отказ.
 pub async fn handle_pc_upload(
     State(state): State<AppState>,
@@ -504,7 +504,7 @@ pub async fn serve_mobile_page() -> Response {
         <div id="queueHint" class="hint hidden"></div>
         <div id="sizeWarning" class="warning hidden"></div>
         <div class="actions">
-            <button id="sendBtn" class="btn-primary" onclick="startUpload()">Отправить на ПК</button>
+            <button id="sendBtn" class="btn-primary" onclick="startUpload()">Отправить файлы</button>
             <button id="cancelBtn" class="btn-secondary hidden" onclick="cancelUpload()">Отменить</button>
         </div>
         <div class="actions">
@@ -516,13 +516,13 @@ pub async fn serve_mobile_page() -> Response {
         <div id="overall" class="overall hidden"></div>
         <div id="fileList" class="file-list"></div>
         <hr style="margin:20px 0;border:none;border-top:1px solid #e4e4e7;">
-        <h2 style="font-size:1.2rem;margin:0 0 8px;">Общий буфер (телефон или компьютер на ПК)</h2>
+        <h2 style="font-size:1.2rem;margin:0 0 8px;">Буфер обмена</h2>
         <div class="warning">Буфер работает по локальной сети без шифрования. Отправляйте и получайте чувствительные данные по одному только в доверенной сети.</div>
-        <label for="clipText">Текст для отправки на ПК</label>
+        <label for="clipText">Текст</label>
         <textarea id="clipText" rows="4" style="width:100%;max-width:100%;padding:10px;border:1px solid #d4d4d8;border-radius:8px;font:inherit;"></textarea>
         <div class="actions">
-            <button id="clipSendBtn" class="btn-primary" onclick="sendClipboard()">Отправить текст на ПК</button>
-            <button id="clipPullBtn" class="btn-secondary" onclick="pullClipboard()">Получить текст с ПК</button>
+            <button id="clipSendBtn" class="btn-primary" onclick="sendClipboard()">Отправить в буфер</button>
+            <button id="clipPullBtn" class="btn-secondary" onclick="pullClipboard()">Получить из буфера</button>
         </div>
         <div id="clipStatus" style="margin-top:8px;font-size:0.9rem;overflow-wrap:anywhere;"></div>
         <div id="clipList" class="file-list"></div>
@@ -779,7 +779,7 @@ pub async fn serve_mobile_page() -> Response {
                     item.message = '';
                 } else {
                     item.state = 'error';
-                    const raw = xhr.responseText || ''; if (xhr.status === 413) item.message = 'Файл слишком большой или превышен лимит запроса (413).'; else if (xhr.status === 507) item.message = 'Недостаточно места во временной очереди FileHop (507). Сохраните или отклоните файлы на ПК.'; else if (xhr.status === 429) item.message = 'Слишком много попыток, попробуйте позже (429).'; else if (xhr.status === 401 || xhr.status === 403) item.message = raw || 'Неверный код доступа.'; else item.message = raw || ('HTTP ' + xhr.status);
+                    const raw = xhr.responseText || ''; if (xhr.status === 413) item.message = 'Файл слишком большой или превышен лимит запроса (413).'; else if (xhr.status === 507) item.message = 'Недостаточно места во временной очереди FileHop (507). Сохраните или отклоните файлы на компьютере.'; else if (xhr.status === 429) item.message = 'Слишком много попыток, попробуйте позже (429).'; else if (xhr.status === 401 || xhr.status === 403) item.message = raw || 'Неверный код доступа.'; else item.message = raw || ('HTTP ' + xhr.status);
                 }
                 renderList();
                 renderOverall();
@@ -854,12 +854,22 @@ pub async fn serve_mobile_page() -> Response {
                 });
                 const data = await resp.json().catch(() => ({}));
                 if (!resp.ok) { setClipStatus(data && data.message ? String(data.message) : ('Ошибка: ' + resp.status), 'error'); return; }
-                if (data.duplicate) setClipStatus('Текст уже был в буфере.', 'info');
-                else setClipStatus('Текст отправлен на ПК.', 'success');
+                if (data.duplicate) setClipStatus('Текст уже сохранён в буфере.', 'info');
+                else setClipStatus('Текст сохранён в буфере.', 'success');
                 document.getElementById('clipText').value = '';
             } catch (_) {
                 setClipStatus('Ошибка сети при отправке текста.', 'error');
             }
+        }
+        function clipSourceLabel(source) {
+            const raw = String(source || '');
+            if (!raw) return 'Неизвестный источник';
+            const parts = raw.split(':');
+            const base = parts[0] === 'desktop' ? 'Этот компьютер'
+                : parts[0] === 'pc' ? 'Компьютер'
+                : parts[0] === 'phone' ? 'Телефон'
+                : 'Устройство';
+            return parts[1] ? base + ' (' + parts[1] + ')' : base;
         }
         function renderClipItems(items) {
             const list = document.getElementById('clipList');
@@ -869,7 +879,8 @@ pub async fn serve_mobile_page() -> Response {
                 row.className = 'file-item';
                 const meta = document.createElement('div');
                 meta.className = 'file-meta';
-                meta.textContent = (item.source || 'unknown') + ' · ' + fmtSize(item.size_bytes || 0);
+                const when = item.created_at ? new Date(item.created_at * 1000).toLocaleTimeString() : '';
+                meta.textContent = [clipSourceLabel(item.source), fmtSize(item.size_bytes || 0), when].filter(Boolean).join(' · ');
                 const pre = document.createElement('textarea');
                 pre.readOnly = true;
                 pre.rows = Math.min(6, Math.max(2, String(item.text || '').split('\n').length));
@@ -912,7 +923,7 @@ pub async fn serve_mobile_page() -> Response {
                 if (!resp.ok) { setClipStatus('Ошибка: ' + resp.status, 'error'); return; }
                 const items = Array.isArray(data.items) ? data.items : [];
                 renderClipItems(items);
-                setClipStatus(items.length ? ('Получено записей: ' + items.length) : 'Нет доступных записей.', items.length ? 'success' : 'info');
+                setClipStatus(items.length ? 'Текст получен из буфера.' : 'В буфере нет текста.', items.length ? 'success' : 'info');
             } catch (_) {
                 setClipStatus('Ошибка сети при получении текста.', 'error');
             }

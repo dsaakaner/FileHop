@@ -50,7 +50,7 @@ jobs:
           $readme = Get-Content README.md -Raw -Encoding UTF8
           if ($readme -notmatch '[\u0400-\u04FF]') { throw "README missing Cyrillic text" }
           $mobile = [System.IO.File]::ReadAllText('src-tauri/src/server/handlers.rs', [System.Text.UTF8Encoding]::new($false,$true))
-          if ($mobile -notmatch 'Отправить на ПК') { throw "Mobile page missing expected Russian string" }
+          if ($mobile -notmatch 'Отправить в буфер') { throw "Mobile page missing expected Russian string" }
           if ($mobile -notmatch 'Очистить список') { throw "Mobile page missing queue clear action" }
       - name: cargo fmt --check
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
