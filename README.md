@@ -1,5 +1,12 @@
 # FileHop
 
+[![Release](https://img.shields.io/github/v/release/dsaakaner/FileHop?label=release&color=6366f1)](https://github.com/dsaakaner/FileHop/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4)](https://github.com/dsaakaner/FileHop/releases)
+[![Support](https://img.shields.io/badge/support-Ko--fi-ff5e5b)](https://ko-fi.com/dsaakaner)
+
+**Русский** | [English](README.en.md)
+
 FileHop — десктопное приложение для передачи файлов между телефоном и компьютером, а также между двумя компьютерами в одной локальной сети. Проект построен на Tauri v2, axum и SvelteKit. HTTP-сервер работает на порту 7431, discovery устройств — по UDP 7433. Передача данных идёт по локальной HTTP-сети без шифрования, поэтому приложение предназначено для доверенных сетей.
 
 ## Возможности
@@ -82,6 +89,16 @@ FileHop — десктопное приложение для передачи ф
 - Клиенты/отправители старше протокола v2, не передающие требуемые v2-заголовки там, где они обязательны, получают явный отказ `426`.
 - Модель угроз: приложение рассчитано на доверенную локальную сеть. HTTP без TLS, discovery beacon без аутентификации, код доступа защищает от случайного подключения, но не заменяет шифрование/аутентификацию.
 - QR/ссылка содержат адрес и код доступа; не публикуйте их в недоверенной среде.
+
+## Поддержать проект
+
+FileHop распространяется по лицензии MIT. Если приложение полезно, разработку можно поддержать добровольно:
+
+- [Ko-fi](https://ko-fi.com/dsaakaner)
+- [Buy Me a Coffee](https://buymeacoffee.com/dsaakaner)
+- [Patreon](https://patreon.com/dsaakaner)
+
+Поддержка не влияет на функции приложения, не включает скрытую телеметрию и не меняет модель угроз. Материалы для прессы и площадок: [docs/marketing/README.md](docs/marketing/README.md).
 
 ## Требования для разработки
 

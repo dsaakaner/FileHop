@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1270" height="760" viewBox="0 0 1270 760" role="img" aria-label="FileHop Product Hunt banner">
+  <defs>
+    <linearGradient id="ph-bg" x1="0" y1="0" x2="1270" y2="760" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="0.55" stop-color="#111c33"/>
+      <stop offset="1" stop-color="#0f172a"/>
+    </linearGradient>
+    <radialGradient id="ph-glow" cx="0" cy="0" r="1" gradientTransform="translate(980 330) rotate(90) scale(420)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6366f1" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ph-accent" x1="790" y1="300" x2="1250" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4f46e5"/>
+      <stop offset="1" stop-color="#a5b4fc"/>
+    </linearGradient>
+    <pattern id="ph-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#334155" stroke-width="1" opacity="0.35"/>
+    </pattern>
+  </defs>
+  <rect width="1270" height="760" fill="url(#ph-bg)"/>
+  <rect width="1270" height="760" fill="url(#ph-grid)"/>
+  <rect width="1270" height="760" fill="url(#ph-glow)"/>
+
+  <rect x="88" y="154" width="180" height="36" rx="18" fill="#1e293b" stroke="#334155"/>
+  <text x="178" y="178" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="600" fill="#a5b4fc" letter-spacing="1.5">VERSION 0.2.2</text>
+
+  <text x="88" y="298" font-family="Segoe UI, Arial, sans-serif" font-size="112" font-weight="700" fill="#f8fafc" letter-spacing="-4">FileHop</text>
+  <text x="92" y="366" font-family="Segoe UI, Arial, sans-serif" font-size="34" font-weight="600" fill="#f8fafc">Local file and clipboard transfer</text>
+  <text x="92" y="410" font-family="Segoe UI, Arial, sans-serif" font-size="34" font-weight="600" fill="#f8fafc">for Windows</text>
+
+  <text x="92" y="470" font-family="Segoe UI, Arial, sans-serif" font-size="21" fill="#a5b4c8">Move files between a phone and a PC, or between two PCs,</text>
+  <text x="92" y="502" font-family="Segoe UI, Arial, sans-serif" font-size="21" fill="#a5b4c8">over the local network. No cloud and no account.</text>
+
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="600">
+    <rect x="92" y="548" width="132" height="42" rx="21" fill="#1e293b" stroke="#475569"/>
+    <text x="158" y="575" text-anchor="middle" fill="#f8fafc">No cloud</text>
+    <rect x="238" y="548" width="152" height="42" rx="21" fill="#1e293b" stroke="#475569"/>
+    <text x="314" y="575" text-anchor="middle" fill="#f8fafc">No account</text>
+    <rect x="404" y="548" width="164" height="42" rx="21" fill="#1e293b" stroke="#475569"/>
+    <text x="486" y="575" text-anchor="middle" fill="#f8fafc">No telemetry</text>
+  </g>
+
+  <text x="92" y="686" font-family="Segoe UI, Arial, sans-serif" font-size="19" fill="#64748b">github.com/dsaakaner/FileHop</text>
+
+  <g>
+    <rect x="744" y="300" width="380" height="246" rx="26" fill="#1e293b" stroke="#475569" stroke-width="2"/>
+    <rect x="770" y="330" width="328" height="180" rx="12" fill="#0f172a" stroke="#334155"/>
+    <rect x="786" y="348" width="120" height="10" rx="5" fill="#475569"/>
+    <rect x="786" y="372" width="250" height="8" rx="4" fill="#334155"/>
+    <rect x="786" y="394" width="210" height="8" rx="4" fill="#334155"/>
+    <rect x="786" y="430" width="150" height="34" rx="8" fill="#4f46e5"/>
+    <text x="861" y="452" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#f8fafc">Send files</text>
+    <rect x="952" y="430" width="66" height="34" rx="8" fill="#0f172a" stroke="#475569"/>
+    <text x="985" y="452" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#a5b4c8">Link</text>
+    <rect x="846" y="520" width="178" height="14" rx="7" fill="#334155"/>
+    <rect x="878" y="546" width="114" height="6" rx="3" fill="#1e293b"/>
+
+    <rect x="1148" y="258" width="96" height="196" rx="22" fill="#1e293b" stroke="#475569" stroke-width="2"/>
+    <rect x="1162" y="278" width="68" height="142" rx="10" fill="#0f172a" stroke="#334155"/>
+    <rect x="1174" y="292" width="44" height="8" rx="4" fill="#475569"/>
+    <rect x="1174" y="310" width="34" height="26" rx="4" fill="#4f46e5"/>
+    <rect x="1174" y="344" width="44" height="6" rx="3" fill="#334155"/>
+    <rect x="1174" y="358" width="36" height="6" rx="3" fill="#334155"/>
+    <rect x="1174" y="386" width="44" height="18" rx="5" fill="#6366f1"/>
+    <rect x="1182" y="438" width="28" height="4" rx="2" fill="#475569"/>
+
+    <path d="M1116 410c-28 0-46-18-46-46v-14" fill="none" stroke="url(#ph-accent)" stroke-width="5" stroke-linecap="round"/>
+    <path d="M1070 350l-12 16 22 4" fill="none" stroke="#a5b4fc" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" role="img" aria-label="Placeholder: mobile page screenshot">
+  <rect width="390" height="844" fill="#0b1220"/>
+  <rect x="12" y="12" width="366" height="820" rx="28" fill="#0f172a" stroke="#334155" stroke-width="2"/>
+  <rect x="12" y="12" width="366" height="56" rx="28" fill="#1e293b"/>
+  <text x="36" y="47" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#f8fafc">FileHop</text>
+  <text x="354" y="47" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#64748b">390 x 844</text>
+
+  <text x="36" y="112" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="700" fill="#f8fafc">Отправить на компьютер</text>
+  <text x="36" y="140" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#a5b4c8">Выберите файлы. Они уйдут по локальной сети.</text>
+
+  <rect x="36" y="164" width="318" height="110" rx="14" fill="#1e293b" stroke="#475569" stroke-dasharray="8 6"/>
+  <text x="195" y="208" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="17" font-weight="600" fill="#a5b4fc">Выбрать файлы</text>
+  <text x="195" y="234" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#a5b4c8">Можно выбрать несколько файлов</text>
+
+  <rect x="36" y="294" width="318" height="66" rx="12" fill="#1e293b" stroke="#334155"/>
+  <text x="52" y="322" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#f8fafc">report-q4.pdf</text>
+  <text x="52" y="344" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#a5b4c8">2,4 МБ</text>
+  <rect x="260" y="312" width="78" height="30" rx="15" fill="#064e3b"/>
+  <text x="299" y="332" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#6ee7b7">Отправлен</text>
+
+  <rect x="36" y="370" width="318" height="66" rx="12" fill="#1e293b" stroke="#334155"/>
+  <text x="52" y="398" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#f8fafc">presentation.pptx</text>
+  <text x="52" y="420" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#a5b4c8">8,1 МБ</text>
+  <rect x="260" y="388" width="78" height="30" rx="15" fill="#1e3a8a"/>
+  <text x="299" y="408" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#a5b4fc">Загрузка</text>
+
+  <rect x="36" y="446" width="318" height="66" rx="12" fill="#1e293b" stroke="#334155"/>
+  <text x="52" y="474" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#f8fafc">photo-set.zip</text>
+  <text x="52" y="496" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#a5b4c8">42,7 МБ</text>
+  <rect x="260" y="464" width="78" height="30" rx="15" fill="#1e293b"/>
+  <text x="299" y="484" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#a5b4c8">В очереди</text>
+
+  <rect x="36" y="530" width="318" height="44" rx="10" fill="#111c33" stroke="#475569"/>
+  <text x="195" y="557" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#f8fafc">Отменить отправку</text>
+
+  <text x="36" y="616" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#f8fafc">Буфер обмена</text>
+  <rect x="36" y="634" width="318" height="50" rx="10" fill="#111c33" stroke="#475569"/>
+  <text x="52" y="664" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#a5b4c8">Текст для отправки...</text>
+  <rect x="36" y="696" width="152" height="42" rx="9" fill="#6366f1"/>
+  <text x="112" y="722" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" fill="#f8fafc">Отправить в буфер</text>
+  <rect x="202" y="696" width="152" height="42" rx="9" fill="#111c33" stroke="#475569"/>
+  <text x="278" y="722" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#f8fafc">Получить из буфера</text>
+
+  <rect x="36" y="760" width="318" height="48" rx="10" fill="#111c33" stroke="#334155" stroke-dasharray="8 6"/>
+  <text x="195" y="790" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#a5b4fc">ПЛЕЙСХОЛДЕР: заменить реальной мобильной страницей</text>
+</svg>

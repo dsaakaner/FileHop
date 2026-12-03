@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-label="Placeholder: send queue screenshot">
+  <rect width="1600" height="1000" fill="#0b1220"/>
+  <rect x="40" y="40" width="1520" height="920" rx="28" fill="#0f172a" stroke="#334155" stroke-width="2"/>
+  <rect x="40" y="40" width="1520" height="72" rx="28" fill="#1e293b"/>
+  <circle cx="84" cy="76" r="7" fill="#ef4444"/>
+  <circle cx="108" cy="76" r="7" fill="#f59e0b"/>
+  <circle cx="132" cy="76" r="7" fill="#10b981"/>
+  <text x="168" y="84" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="600" fill="#f8fafc">FileHop</text>
+  <text x="1480" y="84" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="16" fill="#64748b">1600 x 1000</text>
+
+  <rect x="40" y="112" width="250" height="848" fill="#111c33"/>
+  <rect x="76" y="160" width="180" height="44" rx="8" fill="#334155"/>
+  <text x="96" y="188" font-family="Segoe UI, Arial, sans-serif" font-size="17" font-weight="600" fill="#f8fafc">QR-код</text>
+  <text x="96" y="246" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#a5b4c8">Устройства</text>
+  <text x="96" y="298" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#a5b4c8">Буфер обмена</text>
+  <text x="96" y="350" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#a5b4c8">Настройки</text>
+
+  <text x="340" y="190" font-family="Segoe UI, Arial, sans-serif" font-size="38" font-weight="700" fill="#f8fafc">Очередь отправки на телефон</text>
+  <text x="340" y="232" font-family="Segoe UI, Arial, sans-serif" font-size="19" fill="#a5b4c8">У каждого файла своя ссылка, токен и статус.</text>
+
+  <rect x="340" y="282" width="540" height="62" rx="12" fill="#1e293b" stroke="#334155"/>
+  <text x="470" y="319" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="16" fill="#a5b4c8">Получить с устройства</text>
+  <rect x="600" y="290" width="270" height="46" rx="8" fill="#6366f1"/>
+  <text x="735" y="319" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Отправить на устройство</text>
+
+  <rect x="340" y="378" width="1140" height="100" rx="14" fill="#1e293b" stroke="#334155"/>
+  <rect x="372" y="406" width="44" height="44" rx="8" fill="#334155"/>
+  <text x="436" y="422" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="600" fill="#f8fafc">report-q4.pdf</text>
+  <text x="436" y="448" font-family="Segoe UI, Arial, sans-serif" font-size="15" fill="#a5b4c8">2,4 МБ</text>
+  <rect x="1080" y="408" width="170" height="38" rx="19" fill="#064e3b"/>
+  <text x="1165" y="433" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#6ee7b7">Готово к скачиванию</text>
+  <rect x="1270" y="408" width="90" height="38" rx="8" fill="#111c33" stroke="#475569"/>
+  <text x="1315" y="433" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#f8fafc">Ссылка</text>
+  <rect x="1376" y="408" width="72" height="38" rx="8" fill="#111c33" stroke="#475569"/>
+  <text x="1412" y="433" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#f8fafc">Убрать</text>
+
+  <rect x="340" y="498" width="1140" height="100" rx="14" fill="#1e293b" stroke="#334155"/>
+  <rect x="372" y="526" width="44" height="44" rx="8" fill="#334155"/>
+  <text x="436" y="542" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="600" fill="#f8fafc">presentation.pptx</text>
+  <text x="436" y="568" font-family="Segoe UI, Arial, sans-serif" font-size="15" fill="#a5b4c8">8,1 МБ</text>
+  <rect x="1080" y="528" width="170" height="38" rx="19" fill="#1e293b"/>
+  <text x="1165" y="553" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#a5b4c8">Скачано</text>
+  <rect x="1270" y="528" width="90" height="38" rx="8" fill="#111c33" stroke="#475569"/>
+  <text x="1315" y="553" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#f8fafc">Ссылка</text>
+  <rect x="1376" y="528" width="72" height="38" rx="8" fill="#111c33" stroke="#475569"/>
+  <text x="1412" y="553" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#f8fafc">Убрать</text>
+
+  <rect x="340" y="618" width="1140" height="100" rx="14" fill="#1e293b" stroke="#334155"/>
+  <rect x="372" y="646" width="44" height="44" rx="8" fill="#334155"/>
+  <text x="436" y="662" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="600" fill="#f8fafc">photo-set.zip</text>
+  <text x="436" y="688" font-family="Segoe UI, Arial, sans-serif" font-size="15" fill="#a5b4c8">42,7 МБ</text>
+  <rect x="1080" y="648" width="170" height="38" rx="19" fill="#422006"/>
+  <text x="1165" y="673" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#fca5a5">Истёк</text>
+  <rect x="1270" y="648" width="90" height="38" rx="8" fill="#111c33" stroke="#475569" opacity="0.5"/>
+  <text x="1315" y="673" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#64748b">Ссылка</text>
+  <rect x="1376" y="648" width="72" height="38" rx="8" fill="#111c33" stroke="#475569"/>
+  <text x="1412" y="673" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#f8fafc">Убрать</text>
+
+  <rect x="340" y="750" width="1140" height="88" rx="14" fill="#111c33" stroke="#334155" stroke-dasharray="10 8"/>
+  <text x="910" y="802" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="600" fill="#a5b4fc">ПЛЕЙСХОЛДЕР: заменить реальной очередью отправки</text>
+
+  <text x="340" y="884" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#64748b">Не показывать реальные имена файлов и ссылки с токенами.</text>
+</svg>

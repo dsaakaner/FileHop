@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-label="Placeholder: QR receive screenshot">
+  <rect width="1600" height="1000" fill="#0b1220"/>
+  <rect x="40" y="40" width="1520" height="920" rx="28" fill="#0f172a" stroke="#334155" stroke-width="2"/>
+  <rect x="40" y="40" width="1520" height="72" rx="28" fill="#1e293b"/>
+  <circle cx="84" cy="76" r="7" fill="#ef4444"/>
+  <circle cx="108" cy="76" r="7" fill="#f59e0b"/>
+  <circle cx="132" cy="76" r="7" fill="#10b981"/>
+  <text x="168" y="84" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="600" fill="#f8fafc">FileHop</text>
+  <text x="1480" y="84" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="16" fill="#64748b">1600 x 1000</text>
+
+  <rect x="40" y="112" width="250" height="848" fill="#111c33"/>
+  <rect x="76" y="160" width="180" height="44" rx="8" fill="#334155"/>
+  <text x="96" y="188" font-family="Segoe UI, Arial, sans-serif" font-size="17" font-weight="600" fill="#f8fafc">QR-код</text>
+  <text x="96" y="246" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#a5b4c8">Устройства</text>
+  <text x="96" y="298" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#a5b4c8">Буфер обмена</text>
+  <text x="96" y="350" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#a5b4c8">Настройки</text>
+
+  <text x="340" y="190" font-family="Segoe UI, Arial, sans-serif" font-size="38" font-weight="700" fill="#f8fafc">Приём файлов с телефона</text>
+  <text x="340" y="232" font-family="Segoe UI, Arial, sans-serif" font-size="19" fill="#a5b4c8">QR-код, скрытый код доступа и переключение режима.</text>
+
+  <rect x="340" y="282" width="540" height="62" rx="12" fill="#1e293b" stroke="#334155"/>
+  <rect x="348" y="290" width="262" height="46" rx="8" fill="#6366f1"/>
+  <text x="479" y="319" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Получить с устройства</text>
+  <text x="760" y="319" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="16" fill="#a5b4c8">Отправить на устройство</text>
+
+  <rect x="340" y="378" width="540" height="440" rx="18" fill="#1e293b" stroke="#334155" stroke-width="2"/>
+  <rect x="430" y="424" width="360" height="360" rx="16" fill="#f8fafc"/>
+  <rect x="470" y="464" width="72" height="72" fill="#0f172a"/>
+  <rect x="484" y="478" width="44" height="44" fill="#f8fafc"/>
+  <rect x="498" y="492" width="16" height="16" fill="#0f172a"/>
+  <rect x="678" y="464" width="72" height="72" fill="#0f172a"/>
+  <rect x="692" y="478" width="44" height="44" fill="#f8fafc"/>
+  <rect x="706" y="492" width="16" height="16" fill="#0f172a"/>
+  <rect x="470" y="676" width="72" height="72" fill="#0f172a"/>
+  <rect x="484" y="690" width="44" height="44" fill="#f8fafc"/>
+  <rect x="498" y="704" width="16" height="16" fill="#0f172a"/>
+  <text x="610" y="625" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="26" font-weight="700" fill="#0f172a">QR</text>
+  <text x="610" y="815" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="16" fill="#64748b">Плейсхолдер: реальный QR-код не публиковать</text>
+
+  <rect x="920" y="378" width="560" height="180" rx="18" fill="#1e293b" stroke="#334155"/>
+  <text x="956" y="424" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#a5b4c8">Код доступа</text>
+  <text x="956" y="470" font-family="Segoe UI, Arial, sans-serif" font-size="30" font-weight="700" fill="#f8fafc">******</text>
+  <rect x="956" y="496" width="140" height="38" rx="8" fill="#111c33" stroke="#475569"/>
+  <text x="1026" y="521" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#f8fafc">Обновить код</text>
+  <text x="956" y="545" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#64748b">Код скрыт для публикации</text>
+
+  <rect x="920" y="586" width="560" height="232" rx="18" fill="#111c33" stroke="#334155" stroke-dasharray="10 8"/>
+  <text x="1200" y="664" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="600" fill="#a5b4fc">ПЛЕЙСХОЛДЕР СКРИНШОТА</text>
+  <text x="1200" y="700" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#a5b4c8">Заменить реальным кадром вкладки «QR-код»</text>
+  <text x="1200" y="732" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="15" fill="#64748b">Скрыть код доступа и сетевой адрес</text>
+
+  <text x="340" y="870" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#64748b">Скрыть код доступа, IP-адрес и реальный QR-код.</text>
+</svg>
