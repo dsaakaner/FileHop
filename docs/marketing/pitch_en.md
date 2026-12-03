@@ -70,10 +70,8 @@ Before publication, replace the placeholders with real screenshots. Hide access 
 
 ## Support the project
 
-FileHop is released under the MIT license. If the app is useful, development can be supported voluntarily:
+FileHop is released under the MIT license. If the app is useful, you can support the developer voluntarily:
 
-- Ko-fi: https://ko-fi.com/dsaakaner
-- Buy Me a Coffee: https://buymeacoffee.com/dsaakaner
-- Patreon: https://patreon.com/dsaakaner
+- Boosty: https://boosty.to/xdavid/donate
 
 Support does not affect app functionality and does not enable hidden telemetry.

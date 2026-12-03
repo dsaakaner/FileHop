@@ -26,35 +26,19 @@
   <rect x="340" y="416" width="360" height="48" rx="8" fill="#111c33" stroke="#475569"/>
   <text x="360" y="447" font-family="Segoe UI, Arial, sans-serif" font-size="15" fill="#64748b">192.168.1.100</text>
 
-  <rect x="340" y="512" width="1140" height="300" rx="18" fill="#1e293b" stroke="#334155"/>
+  <rect x="340" y="512" width="1140" height="170" rx="18" fill="#1e293b" stroke="#334155"/>
   <text x="372" y="558" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="700" fill="#f8fafc">Поддержать проект</text>
-  <text x="372" y="590" font-family="Segoe UI, Arial, sans-serif" font-size="16" fill="#a5b4c8">Если FileHop полезен, поддержите разработку. Это добровольно.</text>
+  <text x="372" y="590" font-family="Segoe UI, Arial, sans-serif" font-size="16" fill="#a5b4c8">Если FileHop полезен, разработчика можно поддержать добровольно.</text>
 
   <rect x="372" y="616" width="320" height="52" rx="10" fill="#111c33" stroke="#475569"/>
-  <text x="392" y="648" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Ko-fi</text>
-  <text x="525" y="648" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#64748b">ko-fi.com/dsaakaner</text>
+  <text x="392" y="648" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Boosty</text>
+  <text x="525" y="648" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#64748b">boosty.to/xdavid/donate</text>
   <rect x="708" y="622" width="88" height="40" rx="8" fill="#6366f1"/>
   <text x="752" y="648" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#f8fafc">Открыть</text>
   <rect x="806" y="622" width="120" height="40" rx="8" fill="#111c33" stroke="#475569"/>
   <text x="866" y="648" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#f8fafc">Скопировать</text>
 
-  <rect x="372" y="680" width="320" height="52" rx="10" fill="#111c33" stroke="#475569"/>
-  <text x="392" y="712" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Buy Me a Coffee</text>
-  <text x="525" y="712" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#64748b">buymeacoffee.com/dsaakaner</text>
-  <rect x="708" y="686" width="88" height="40" rx="8" fill="#6366f1"/>
-  <text x="752" y="712" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#f8fafc">Открыть</text>
-  <rect x="806" y="686" width="120" height="40" rx="8" fill="#111c33" stroke="#475569"/>
-  <text x="866" y="712" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#f8fafc">Скопировать</text>
-
-  <rect x="372" y="744" width="320" height="52" rx="10" fill="#111c33" stroke="#475569"/>
-  <text x="392" y="776" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">Patreon</text>
-  <text x="525" y="776" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#64748b">patreon.com/dsaakaner</text>
-  <rect x="708" y="750" width="88" height="40" rx="8" fill="#6366f1"/>
-  <text x="752" y="776" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#f8fafc">Открыть</text>
-  <rect x="806" y="750" width="120" height="40" rx="8" fill="#111c33" stroke="#475569"/>
-  <text x="866" y="776" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#f8fafc">Скопировать</text>
-
-  <rect x="340" y="840" width="1140" height="72" rx="14" fill="#111c33" stroke="#334155"/>
-  <text x="372" y="874" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">О приложении</text>
-  <text x="372" y="898" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#a5b4c8">FileHop 0.2.2, лицензия MIT, github.com/dsaakaner/FileHop</text>
+  <rect x="340" y="712" width="1140" height="72" rx="14" fill="#111c33" stroke="#334155"/>
+  <text x="372" y="746" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#f8fafc">О приложении</text>
+  <text x="372" y="770" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#a5b4c8">FileHop 0.2.3, лицензия MIT, github.com/dsaakaner/FileHop</text>
 </svg>

@@ -95,9 +95,7 @@
     let appVersion = '';
     let supportStatus = '';
     const supportLinks = [
-        { key: 'kofi', label: 'Ko-fi', url: 'https://ko-fi.com/dsaakaner' },
-        { key: 'bmc', label: 'Buy Me a Coffee', url: 'https://buymeacoffee.com/dsaakaner' },
-        { key: 'patreon', label: 'Patreon', url: 'https://patreon.com/dsaakaner' }
+        { key: 'boosty', label: 'Boosty', url: 'https://boosty.to/xdavid/donate' }
     ];
 
     function showToast(message: string, type: 'info' | 'success' | 'error' = 'info') {
@@ -1106,7 +1104,7 @@
 
                 <div class="settings-section">
                     <h3>Поддержать проект</h3>
-                    <p class="panel-hint">FileHop распространяется по лицензии MIT. Если приложение полезно, разработку можно поддержать добровольно. Поддержка не влияет на функции приложения и не меняет модель угроз.</p>
+                    <p class="panel-hint">FileHop распространяется по лицензии MIT. Если приложение полезно, разработчика можно поддержать добровольно. Поддержка не влияет на функции приложения и не меняет модель угроз.</p>
                     <ul class="support-list">
                         {#each supportLinks as link (link.key)}
                             <li class="support-item">

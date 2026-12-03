@@ -80,10 +80,8 @@ Discovery не аутентифицирован. В недоверенной с�
 
 ## Поддержать проект
 
-Если FileHop полезен, разработку можно поддержать добровольно:
+Если FileHop полезен, разработчика можно поддержать добровольно:
 
-- Ko-fi: https://ko-fi.com/dsaakaner
-- Buy Me a Coffee: https://buymeacoffee.com/dsaakaner
-- Patreon: https://patreon.com/dsaakaner
+- Boosty: https://boosty.to/xdavid/donate
 
 Поддержка не влияет на функции приложения. Телеметрии в приложении нет.

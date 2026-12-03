@@ -3,7 +3,7 @@
 [![Release](https://img.shields.io/github/v/release/dsaakaner/FileHop?label=release&color=6366f1)](https://github.com/dsaakaner/FileHop/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4)](https://github.com/dsaakaner/FileHop/releases)
-[![Support](https://img.shields.io/badge/support-Ko--fi-ff5e5b)](https://ko-fi.com/dsaakaner)
+[![Support](https://img.shields.io/badge/support-Boosty-f15f2c)](https://boosty.to/xdavid/donate)
 
 **Русский** | [English](README.en.md)
 
@@ -92,11 +92,9 @@ FileHop — десктопное приложение для передачи ф
 
 ## Поддержать проект
 
-FileHop распространяется по лицензии MIT. Если приложение полезно, разработку можно поддержать добровольно:
+FileHop распространяется по лицензии MIT. Если приложение полезно, разработчика можно поддержать добровольно через профиль в Boosty:
 
-- [Ko-fi](https://ko-fi.com/dsaakaner)
-- [Buy Me a Coffee](https://buymeacoffee.com/dsaakaner)
-- [Patreon](https://patreon.com/dsaakaner)
+- [Boosty](https://boosty.to/xdavid/donate)
 
 Поддержка не влияет на функции приложения, не включает скрытую телеметрию и не меняет модель угроз. Материалы для прессы и площадок: [docs/marketing/README.md](docs/marketing/README.md).
 

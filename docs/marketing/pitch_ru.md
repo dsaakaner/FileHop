@@ -70,10 +70,8 @@ Discovery работает через UDP broadcast и может блокиро
 
 ## Поддержать проект
 
-FileHop распространяется по лицензии MIT. Если приложение полезно, разработку можно поддержать добровольно:
+FileHop распространяется по лицензии MIT. Если приложение полезно, разработчика можно поддержать добровольно:
 
-- Ko-fi: https://ko-fi.com/dsaakaner
-- Buy Me a Coffee: https://buymeacoffee.com/dsaakaner
-- Patreon: https://patreon.com/dsaakaner
+- Boosty: https://boosty.to/xdavid/donate
 
 Поддержка не влияет на функции приложения и не включает скрытую телеметрию.

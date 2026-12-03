@@ -647,9 +647,7 @@ async fn get_active_ip(state: tauri::State<'_, AppState>) -> Result<String, Stri
 }
 
 const EXTERNAL_LINKS: &[(&str, &str)] = &[
-    ("kofi", "https://ko-fi.com/dsaakaner"),
-    ("bmc", "https://buymeacoffee.com/dsaakaner"),
-    ("patreon", "https://patreon.com/dsaakaner"),
+    ("boosty", "https://boosty.to/xdavid/donate"),
     ("repository", "https://github.com/dsaakaner/FileHop"),
 ];
 
@@ -1009,16 +1007,8 @@ mod external_link_tests {
             assert!(url.starts_with("https://"), "{url}");
         }
         assert_eq!(
-            resolve_external_link("kofi"),
-            Some("https://ko-fi.com/dsaakaner")
-        );
-        assert_eq!(
-            resolve_external_link("bmc"),
-            Some("https://buymeacoffee.com/dsaakaner")
-        );
-        assert_eq!(
-            resolve_external_link("patreon"),
-            Some("https://patreon.com/dsaakaner")
+            resolve_external_link("boosty"),
+            Some("https://boosty.to/xdavid/donate")
         );
         assert_eq!(
             resolve_external_link("repository"),

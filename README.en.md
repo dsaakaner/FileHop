@@ -3,7 +3,7 @@
 [![Release](https://img.shields.io/github/v/release/dsaakaner/FileHop?label=release&color=6366f1)](https://github.com/dsaakaner/FileHop/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4)](https://github.com/dsaakaner/FileHop/releases)
-[![Support](https://img.shields.io/badge/support-Ko--fi-ff5e5b)](https://ko-fi.com/dsaakaner)
+[![Support](https://img.shields.io/badge/support-Boosty-f15f2c)](https://boosty.to/xdavid/donate)
 
 [Русский](README.md) | **English**
 
@@ -92,11 +92,9 @@ Firewall tips: allow inbound TCP 7431 and UDP 7433 for FileHop on a trusted priv
 
 ## Support the project
 
-FileHop is released under the MIT license. If the app is useful, development can be supported voluntarily:
+FileHop is released under the MIT license. If the app is useful, you can support the developer voluntarily on Boosty:
 
-- [Ko-fi](https://ko-fi.com/dsaakaner)
-- [Buy Me a Coffee](https://buymeacoffee.com/dsaakaner)
-- [Patreon](https://patreon.com/dsaakaner)
+- [Boosty](https://boosty.to/xdavid/donate)
 
 Support does not affect app functionality, does not enable hidden telemetry, and does not change the threat model.
 
