@@ -103,7 +103,7 @@ Support does not affect app functionality, does not enable hidden telemetry, and
 ## Requirements for development
 
 - Node.js and npm
-- Rust (stable), minimum supported version: **1.85** (edition 2024)
+- Rust (stable), minimum supported version: **1.90** (edition 2024)
 - Tauri CLI / Tauri system dependencies for your OS
 
 ## Running

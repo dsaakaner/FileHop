@@ -92,6 +92,13 @@
     let activeIncoming: FileReceivedPayload | null = null;
     let pcRequests: IncomingTransferRequest[] = [];
     let settingsError = '';
+    let appVersion = '';
+    let supportStatus = '';
+    const supportLinks = [
+        { key: 'kofi', label: 'Ko-fi', url: 'https://ko-fi.com/dsaakaner' },
+        { key: 'bmc', label: 'Buy Me a Coffee', url: 'https://buymeacoffee.com/dsaakaner' },
+        { key: 'patreon', label: 'Patreon', url: 'https://patreon.com/dsaakaner' }
+    ];
 
     function showToast(message: string, type: 'info' | 'success' | 'error' = 'info') {
         const id = ++toastId;
@@ -392,14 +399,13 @@
         if (sendUrl) void generateSendQR(true);
     }
 
-    async function copySendLink(url = sendUrl) {
-        if (!url) return;
+    async function writeClipboardText(text: string): Promise<boolean> {
         try {
             if (navigator.clipboard && window.isSecureContext) {
-                await navigator.clipboard.writeText(url);
+                await navigator.clipboard.writeText(text);
             } else {
                 const field = document.createElement('textarea');
-                field.value = url;
+                field.value = text;
                 field.setAttribute('readonly', '');
                 field.style.position = 'fixed';
                 field.style.opacity = '0';
@@ -409,9 +415,36 @@
                 document.body.removeChild(field);
                 if (!copied) throw new Error('copy failed');
             }
-            showToast('Ссылка скопирована', 'success');
+            return true;
         } catch {
+            return false;
+        }
+    }
+
+    async function copySendLink(url = sendUrl) {
+        if (!url) return;
+        if (await writeClipboardText(url)) {
+            showToast('Ссылка скопирована', 'success');
+        } else {
             showToast('Не удалось скопировать — выделите ссылку вручную', 'info');
+        }
+    }
+
+    async function copySupportLink(url: string) {
+        if (await writeClipboardText(url)) {
+            showToast('Ссылка скопирована', 'success');
+        } else {
+            showToast('Не удалось скопировать ссылку', 'error');
+        }
+    }
+
+    async function openExternalLink(target: string) {
+        supportStatus = '';
+        try {
+            await invoke('open_external_link', { target });
+        } catch (e) {
+            supportStatus = typeof e === 'string' ? e : String(e);
+            showToast('Не удалось открыть ссылку', 'error');
         }
     }
 
@@ -735,6 +768,8 @@
         mq.addEventListener('change', handleSystemTheme);
 
         (async () => {
+            try { appVersion = await invoke<string>('get_app_version'); }
+            catch (e) { console.error('Version error:', e); }
             await loadData();
             await refreshIncomingQueueNow();
             await refreshClipboardHistory();
@@ -1068,6 +1103,42 @@
                 <p class="auto-save-hint">Настройки сохраняются автоматически</p>
 
                 <p class="panel-hint">Буфер обмена управляется на отдельной вкладке. <button class="btn-secondary small-btn" on:click={() => { activeTab = 'clipboard'; refreshClipboardHistory(); }}>Открыть буфер</button></p>
+
+                <div class="settings-section">
+                    <h3>Поддержать проект</h3>
+                    <p class="panel-hint">FileHop распространяется по лицензии MIT. Если приложение полезно, разработку можно поддержать добровольно. Поддержка не влияет на функции приложения и не меняет модель угроз.</p>
+                    <ul class="support-list">
+                        {#each supportLinks as link (link.key)}
+                            <li class="support-item">
+                                <div class="support-info">
+                                    <span class="support-name">{link.label}</span>
+                                    <span class="support-url">{link.url}</span>
+                                </div>
+                                <div class="support-actions">
+                                    <button class="btn-secondary small-btn" on:click={() => copySupportLink(link.url)}>Копировать</button>
+                                    <button class="btn-primary small-btn" on:click={() => openExternalLink(link.key)}>Открыть</button>
+                                </div>
+                            </li>
+                        {/each}
+                    </ul>
+                    {#if supportStatus}<p class="settings-error">{supportStatus}</p>{/if}
+                    <p class="panel-hint">Ссылки открываются в браузере по умолчанию.</p>
+                </div>
+
+                <div class="settings-section">
+                    <h3>О приложении</h3>
+                    <dl class="about-grid">
+                        <dt>Версия</dt>
+                        <dd>{appVersion || '...'}</dd>
+                        <dt>Лицензия</dt>
+                        <dd>MIT</dd>
+                        <dt>Платформа</dt>
+                        <dd>Windows 10/11</dd>
+                        <dt>Исходный код</dt>
+                        <dd><button class="link-button" on:click={() => openExternalLink('repository')}>github.com/dsaakaner/FileHop</button></dd>
+                    </dl>
+                    <p class="panel-hint">Передача идёт по локальной сети без TLS. Буфер обмена выключен по умолчанию. Телеметрии нет.</p>
+                </div>
             </div>
         {/if}
     </main>
@@ -1309,6 +1380,20 @@
     .code-row { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; width: 100%; }
     .small-btn { padding: 0.35rem 0.6rem; font-size: 0.75rem; }
     .settings-error { margin-top: 0.5rem; color: var(--error-text); font-size: 0.85rem; }
+    .settings-section { margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid var(--border-color); }
+    .settings-section h3 { margin: 0 0 0.5rem 0; font-size: 1.1rem; font-weight: 600; color: var(--text-main); }
+    .support-list { list-style: none; margin: 1rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; }
+    .support-item { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-app); }
+    .support-info { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+    .support-name { font-weight: 600; color: var(--text-main); }
+    .support-url { font-size: 0.78rem; color: var(--text-muted); font-family: var(--font-mono); overflow-wrap: anywhere; }
+    .support-actions { display: flex; gap: 0.4rem; flex: 0 0 auto; }
+    .about-grid { display: grid; grid-template-columns: max-content 1fr; gap: 0.5rem 1rem; margin: 1rem 0 0; font-size: 0.9rem; }
+    .about-grid dt { color: var(--text-muted); }
+    .about-grid dd { margin: 0; color: var(--text-main); overflow-wrap: anywhere; }
+    .link-button { background: none; border: none; padding: 0; color: var(--text-accent); font: inherit; font-weight: 600; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+    .link-button:hover { text-decoration: underline; }
+    .link-button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
     .spinner { width: 32px; height: 32px; border: 3px solid var(--border-color); border-top-color: var(--primary); border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 1rem; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .transfer-progress { position: fixed; bottom: 2rem; right: 2rem; width: min(320px, calc(100vw - 2rem)); background: var(--bg-panel); border: 1px solid var(--border-color); border-left: 4px solid var(--primary); border-radius: 12px; padding: 1.25rem; box-shadow: var(--shadow-lg); z-index: 100; }
@@ -1335,5 +1420,7 @@
         .link-row { flex-direction: column; }
         .toggle-container { flex-direction: column; width: 100%; }
         .toggle-container button { width: 100%; }
+        .support-item { flex-direction: column; align-items: stretch; }
+        .support-actions { justify-content: flex-end; }
     }
 </style>

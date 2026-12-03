@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{Emitter, Manager, WindowEvent, command};
+use tauri_plugin_opener::OpenerExt;
 
 static CLOSE_ALLOWED: AtomicBool = AtomicBool::new(false);
 const CLOSE_GUARD_TIMEOUT_SECS: u64 = 7;
@@ -645,6 +646,33 @@ async fn get_active_ip(state: tauri::State<'_, AppState>) -> Result<String, Stri
     Ok(state.get_active_ip().await)
 }
 
+const EXTERNAL_LINKS: &[(&str, &str)] = &[
+    ("kofi", "https://ko-fi.com/dsaakaner"),
+    ("bmc", "https://buymeacoffee.com/dsaakaner"),
+    ("patreon", "https://patreon.com/dsaakaner"),
+    ("repository", "https://github.com/dsaakaner/FileHop"),
+];
+
+#[command]
+fn get_app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+fn resolve_external_link(target: &str) -> Option<&'static str> {
+    EXTERNAL_LINKS
+        .iter()
+        .find(|(key, _)| *key == target)
+        .map(|(_, url)| *url)
+}
+
+#[command]
+fn open_external_link(app: tauri::AppHandle, target: String) -> Result<(), String> {
+    let url = resolve_external_link(&target).ok_or_else(|| "Ссылка недоступна".to_string())?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|error| format!("Не удалось открыть ссылку: {error}"))
+}
+
 fn sanitize_device_name(name: &str) -> Option<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -841,6 +869,7 @@ pub fn run() {
     if let Err(e) =
         tauri::Builder::default()
             .plugin(tauri_plugin_dialog::init())
+            .plugin(tauri_plugin_opener::init())
             .invoke_handler(tauri::generate_handler![
                 get_incoming_queue,
                 save_incoming_file,
@@ -870,7 +899,9 @@ pub fn run() {
                 get_settings,
                 get_server_status,
                 get_access_code,
-                get_active_ip
+                get_active_ip,
+                get_app_version,
+                open_external_link
             ])
             .on_window_event(|window, event| {
                 if window.label() != "main" {
@@ -964,5 +995,37 @@ pub fn run() {
             .run(tauri::generate_context!())
     {
         eprintln!("[FileHop] Ошибка запуска приложения: {}", e);
+    }
+}
+
+#[cfg(test)]
+mod external_link_tests {
+    use super::{EXTERNAL_LINKS, resolve_external_link};
+
+    #[test]
+    fn only_whitelisted_https_targets_resolve() {
+        for (key, url) in EXTERNAL_LINKS {
+            assert!(!key.is_empty());
+            assert!(url.starts_with("https://"), "{url}");
+        }
+        assert_eq!(
+            resolve_external_link("kofi"),
+            Some("https://ko-fi.com/dsaakaner")
+        );
+        assert_eq!(
+            resolve_external_link("bmc"),
+            Some("https://buymeacoffee.com/dsaakaner")
+        );
+        assert_eq!(
+            resolve_external_link("patreon"),
+            Some("https://patreon.com/dsaakaner")
+        );
+        assert_eq!(
+            resolve_external_link("repository"),
+            Some("https://github.com/dsaakaner/FileHop")
+        );
+        assert_eq!(resolve_external_link("https://example.com"), None);
+        assert_eq!(resolve_external_link("../main"), None);
+        assert_eq!(resolve_external_link(""), None);
     }
 }
