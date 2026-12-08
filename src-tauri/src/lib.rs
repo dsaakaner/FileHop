@@ -6,7 +6,7 @@ use server::models::{
 };
 use server::state::{AppState, ServerStatus, now_ms, now_secs};
 use std::ffi::OsStr;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -646,6 +646,26 @@ async fn get_active_ip(state: tauri::State<'_, AppState>) -> Result<String, Stri
     Ok(state.get_active_ip().await)
 }
 
+async fn apply_firewall_status(state: &AppState, status: server::firewall::FirewallStatus) {
+    let mut server_status = state.server_status.write().await;
+    server_status.firewall_ok = status.state == server::firewall::FirewallState::Ok;
+    server_status.firewall_state = status.state.as_str().to_string();
+    server_status.firewall_message = Some(status.message);
+    server_status.firewall_manual_command = status.manual_command;
+}
+
+#[command]
+async fn refresh_firewall_status(
+    state: tauri::State<'_, AppState>,
+) -> Result<ServerStatus, String> {
+    let status = tokio::task::spawn_blocking(server::firewall::inspect_rules)
+        .await
+        .map_err(|error| format!("Не удалось проверить брандмауэр: {}", error))?;
+    let state = state.inner().clone();
+    apply_firewall_status(&state, status).await;
+    Ok(state.server_status.read().await.clone())
+}
+
 const EXTERNAL_LINKS: &[(&str, &str)] = &[
     ("boosty", "https://boosty.to/xdavid/donate"),
     ("repository", "https://github.com/dsaakaner/FileHop"),
@@ -736,47 +756,89 @@ fn start_background(state: AppState) {
     // UDP beacon sender
     let sender_state = state.clone();
     tauri::async_runtime::spawn(async move {
-        let socket = match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
-            Ok(s) => s,
-            Err(e) => {
-                let msg = format!("Не удалось создать UDP-сокет отправки: {}", e);
-                eprintln!("[UDP] {}", msg);
-                let mut st = sender_state.server_status.write().await;
-                st.discovery_sender_ok = false;
-                st.discovery_sender_error = Some(msg);
-                return;
-            }
-        };
-        if let Err(e) = socket.set_broadcast(true) {
-            let msg = format!("Не удалось включить broadcast: {}", e);
-            eprintln!("[UDP] {}", msg);
-            let mut st = sender_state.server_status.write().await;
-            st.discovery_sender_ok = false;
-            st.discovery_sender_error = Some(msg);
-            return;
-        }
-        {
-            let mut st = sender_state.server_status.write().await;
-            st.discovery_sender_ok = true;
-            st.discovery_sender_error = None;
-        }
-
         let hostname = hostname::get()
             .unwrap_or_else(|_| std::ffi::OsString::from("Unknown-PC"))
             .to_string_lossy()
             .chars()
             .take(64)
             .collect::<String>();
-        let broadcast_addr = format!("255.255.255.255:{}", DISCOVERY_PORT);
 
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            let ip = sender_state.get_active_ip().await;
-            if ip == "127.0.0.1" {
+            let manual_ip = {
+                let settings = sender_state.settings.read().await;
+                settings.manual_ip.parse::<Ipv4Addr>().ok()
+            };
+            let interfaces = server::network::list_lan_interfaces();
+            let targets = server::network::select_beacon_targets(&interfaces, manual_ip);
+            let active_ip = server::network::find_active_ip(&interfaces, manual_ip);
+            let interface_summary = interfaces
+                .iter()
+                .map(server::network::interface_summary)
+                .collect::<Vec<_>>();
+
+            if targets.is_empty() {
+                let msg = "Не найден подходящий LAN-интерфейс для discovery. Проверьте сетевой адаптер или укажите IP вручную в настройках.".to_string();
+                eprintln!("[UDP] {}", msg);
+                let mut st = sender_state.server_status.write().await;
+                st.discovery_sender_ok = false;
+                st.discovery_sender_error = Some(msg);
+                st.active_ip = active_ip.map(|ip| ip.to_string()).unwrap_or_default();
+                st.discovery_interfaces = interface_summary;
                 continue;
             }
-            let msg = format!("BEACON|{}|{}", hostname, ip);
-            let _ = socket.send_to(msg.as_bytes(), &broadcast_addr).await;
+
+            let mut sent = 0usize;
+            let mut errors = Vec::new();
+            for target in &targets {
+                let socket = match tokio::net::UdpSocket::bind(SocketAddr::from((
+                    target.source_ip,
+                    0,
+                )))
+                .await
+                {
+                    Ok(socket) => socket,
+                    Err(error) => {
+                        errors.push(format!(
+                            "{}: не удалось привязать {}: {}",
+                            target.interface_name, target.source_ip, error
+                        ));
+                        continue;
+                    }
+                };
+                if let Err(error) = socket.set_broadcast(true) {
+                    errors.push(format!(
+                        "{}: не удалось включить broadcast: {}",
+                        target.interface_name, error
+                    ));
+                    continue;
+                }
+                let destination = SocketAddr::from((target.destination, DISCOVERY_PORT));
+                let message = format!("BEACON|{}|{}", hostname, target.source_ip);
+                match socket.send_to(message.as_bytes(), destination).await {
+                    Ok(sent_bytes) if sent_bytes == message.len() => sent += 1,
+                    Ok(sent_bytes) => errors.push(format!(
+                        "{}: отправлено {} из {} байт",
+                        target.interface_name,
+                        sent_bytes,
+                        message.len()
+                    )),
+                    Err(error) => errors.push(format!(
+                        "{}: {} → {}: {}",
+                        target.interface_name, target.source_ip, target.destination, error
+                    )),
+                }
+            }
+
+            let mut st = sender_state.server_status.write().await;
+            st.discovery_sender_ok = sent > 0;
+            st.discovery_sender_error = if errors.is_empty() {
+                None
+            } else {
+                Some(errors.join("; "))
+            };
+            st.active_ip = active_ip.map(|ip| ip.to_string()).unwrap_or_default();
+            st.discovery_interfaces = interface_summary;
         }
     });
 
@@ -898,6 +960,7 @@ pub fn run() {
                 get_server_status,
                 get_access_code,
                 get_active_ip,
+                refresh_firewall_status,
                 get_app_version,
                 open_external_link
             ])
@@ -987,7 +1050,26 @@ pub fn run() {
             .setup(|app| {
                 let state = AppState::new(app.handle().clone());
                 app.manage(state.clone());
-                start_background(state);
+                start_background(state.clone());
+
+                tauri::async_runtime::spawn(async move {
+                    let program = std::env::current_exe().unwrap_or_default();
+                    let status = tokio::task::spawn_blocking(move || {
+                        server::firewall::ensure_rules(&program)
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        server::firewall::FirewallStatus {
+                            state: server::firewall::FirewallState::Unknown,
+                            message: format!(
+                                "Проверка правил брандмауэра не завершилась: {}",
+                                error
+                            ),
+                            manual_command: None,
+                        }
+                    });
+                    apply_firewall_status(&state, status).await;
+                });
                 Ok(())
             })
             .run(tauri::generate_context!())

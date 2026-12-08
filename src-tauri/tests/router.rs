@@ -705,6 +705,35 @@ fn ui_terminology_avoids_device_specific_button_labels() {
 }
 
 #[test]
+fn discovery_empty_state_gives_concrete_network_steps() {
+    let desktop = include_str!("../../src/routes/+page.svelte");
+
+    for required in [
+        "Устройства пока не найдены",
+        "TCP 7431",
+        "UDP 7433",
+        "«Общедоступная» сам по себе не блокирует FileHop",
+        "изоляция клиентов",
+        "укажите свой IP вручную",
+        "Не помогает обойти изоляцию клиентов",
+        "discoveryProblem(serverStatus)",
+    ] {
+        assert!(
+            desktop.contains(required),
+            "discovery empty state missing concrete step: {required}"
+        );
+    }
+    assert!(
+        !desktop.contains("Поиск устройств..."),
+        "empty state must not stop at a generic search message"
+    );
+    assert!(
+        desktop.contains("discovery_sender_error") && desktop.contains("discovery_receiver_error"),
+        "discovery errors from both sender and receiver must be shown"
+    );
+}
+
+#[test]
 fn send_queue_ui_supports_multiple_files_and_per_item_actions() {
     let desktop = include_str!("../../src/routes/+page.svelte");
 
@@ -2140,4 +2169,196 @@ fn discovery_self_exclusion_uses_active_and_local_ips() {
 #[test]
 fn discovery_port_constant_is_unified_7433() {
     assert_eq!(filehop_temp_lib::DISCOVERY_PORT, 7433);
+}
+
+mod discovery_network {
+    use filehop_temp_lib::server::network::{
+        BeaconTarget, LIMITED_BROADCAST, LanInterface, directed_broadcast, find_active_ip,
+        is_lan_ipv4, select_beacon_targets,
+    };
+
+    fn iface(name: &str, ip: &str, prefix_len: u8, metric: u32, if_type: u32) -> LanInterface {
+        LanInterface {
+            name: name.to_string(),
+            description: name.to_string(),
+            ip: ip.parse().expect("valid IPv4"),
+            prefix_len,
+            gateway: Some("192.168.0.1".parse().expect("valid gateway")),
+            if_type,
+            metric,
+            is_up: true,
+        }
+    }
+
+    fn destinations(targets: &[BeaconTarget]) -> Vec<String> {
+        targets
+            .iter()
+            .map(|target| target.destination.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn subnet_broadcast_is_derived_for_24_16_and_23() {
+        assert_eq!(
+            directed_broadcast("192.168.1.10".parse().unwrap(), 24),
+            Some("192.168.1.255".parse().unwrap())
+        );
+        assert_eq!(
+            directed_broadcast("10.5.6.7".parse().unwrap(), 16),
+            Some("10.5.255.255".parse().unwrap())
+        );
+        assert_eq!(
+            directed_broadcast("192.168.2.10".parse().unwrap(), 23),
+            Some("192.168.3.255".parse().unwrap())
+        );
+        assert_eq!(
+            directed_broadcast("192.168.1.10".parse().unwrap(), 31),
+            None
+        );
+    }
+
+    #[test]
+    fn private_lan_ranges_are_accepted_and_apipa_loopback_rejected() {
+        assert!(is_lan_ipv4("192.168.0.10".parse().unwrap()));
+        assert!(is_lan_ipv4("10.1.2.3".parse().unwrap()));
+        assert!(is_lan_ipv4("172.16.0.1".parse().unwrap()));
+        assert!(is_lan_ipv4("172.31.255.254".parse().unwrap()));
+        assert!(!is_lan_ipv4("172.32.0.1".parse().unwrap()));
+        assert!(!is_lan_ipv4("169.254.10.10".parse().unwrap()));
+        assert!(!is_lan_ipv4("127.0.0.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn vpn_adapter_with_lower_metric_does_not_capture_the_beacon() {
+        let interfaces = vec![
+            iface("Radmin VPN", "26.64.31.126", 24, 1, 6),
+            iface("CloudflareWARP", "172.16.0.2", 24, 5, 6),
+            iface("Tailscale", "100.64.0.2", 32, 2, 6),
+            iface("VirtualBox Host-Only Network", "192.168.56.1", 24, 3, 6),
+            iface("vEthernet (WSL)", "172.20.0.1", 20, 4, 6),
+            iface("Ethernet", "192.168.0.176", 24, 25, 6),
+        ];
+        let targets = select_beacon_targets(&interfaces, None);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].source_ip.to_string(), "192.168.0.176");
+        assert_eq!(targets[0].destination.to_string(), "192.168.0.255");
+        assert_eq!(
+            find_active_ip(&interfaces, None).map(|ip| ip.to_string()),
+            Some("192.168.0.176".to_string())
+        );
+    }
+
+    #[test]
+    fn link_local_and_loopback_interfaces_are_excluded() {
+        let interfaces = vec![
+            iface("Ethernet", "169.254.10.20", 16, 1, 6),
+            iface("Loopback Pseudo-Interface 1", "127.0.0.1", 8, 2, 24),
+        ];
+        assert!(select_beacon_targets(&interfaces, None).is_empty());
+        assert_eq!(find_active_ip(&interfaces, None), None);
+    }
+
+    #[test]
+    fn every_lan_interface_receives_a_directed_broadcast_target() {
+        let interfaces = vec![
+            iface("Ethernet", "192.168.0.176", 24, 25, 6),
+            iface("Wi-Fi", "10.1.2.3", 8, 35, 71),
+        ];
+        let targets = select_beacon_targets(&interfaces, None);
+        assert_eq!(targets.len(), 2);
+        let destinations = destinations(&targets);
+        assert!(destinations.contains(&"192.168.0.255".to_string()));
+        assert!(destinations.contains(&"10.255.255.255".to_string()));
+    }
+
+    #[test]
+    fn lan_172_16_range_is_a_target() {
+        let interfaces = vec![iface("Ethernet", "172.16.5.10", 16, 25, 6)];
+        let targets = select_beacon_targets(&interfaces, None);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].source_ip.to_string(), "172.16.5.10");
+        assert_eq!(targets[0].destination.to_string(), "172.16.255.255");
+    }
+
+    #[test]
+    fn manual_ip_forces_sender_binding_and_publication() {
+        let interfaces = vec![
+            iface("Ethernet", "192.168.0.176", 24, 25, 6),
+            iface("Wi-Fi", "10.0.0.5", 24, 20, 71),
+        ];
+        let manual = Some("192.168.0.176".parse().unwrap());
+        let targets = select_beacon_targets(&interfaces, manual);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].source_ip.to_string(), "192.168.0.176");
+        assert_eq!(targets[0].destination.to_string(), "192.168.0.255");
+        assert_eq!(find_active_ip(&interfaces, manual), manual);
+    }
+
+    #[test]
+    fn manual_ip_not_owned_by_a_local_adapter_uses_limited_broadcast() {
+        let interfaces = vec![iface("Ethernet", "192.168.0.176", 24, 25, 6)];
+        let manual = Some("10.9.8.7".parse().unwrap());
+        let targets = select_beacon_targets(&interfaces, manual);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].source_ip.to_string(), "10.9.8.7");
+        assert_eq!(targets[0].destination, LIMITED_BROADCAST);
+        assert!(targets[0].limited_broadcast);
+    }
+
+    #[test]
+    #[ignore = "manual capture against the real LAN adapter"]
+    fn manual_capture_confirms_beacon_source_is_the_lan_ip() {
+        use std::net::UdpSocket;
+        use std::time::Duration;
+
+        use filehop_temp_lib::server::network::list_lan_interfaces;
+
+        let interfaces = list_lan_interfaces();
+        for interface in &interfaces {
+            eprintln!(
+                "interface: {} ip={} prefix={} metric={}",
+                interface.name, interface.ip, interface.prefix_len, interface.metric
+            );
+        }
+        let targets = select_beacon_targets(&interfaces, None);
+        assert!(
+            !targets.is_empty(),
+            "no LAN interface available for capture"
+        );
+        eprintln!(
+            "targets: {:?}",
+            targets
+                .iter()
+                .map(|target| format!(
+                    "{} -> {} from {}",
+                    target.source_ip, target.destination, target.interface_name
+                ))
+                .collect::<Vec<_>>()
+        );
+
+        let receiver = UdpSocket::bind(("0.0.0.0", 17433)).expect("bind capture port");
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("set timeout");
+
+        let target = &targets[0];
+        let sender = UdpSocket::bind((target.source_ip, 0)).expect("bind sender to LAN IP");
+        sender.set_broadcast(true).expect("enable broadcast");
+        let message = format!("BEACON|capture-probe|{}", target.source_ip);
+        sender
+            .send_to(message.as_bytes(), (target.destination, 17433))
+            .expect("send directed broadcast");
+
+        let mut buffer = [0u8; 256];
+        let (len, from) = receiver.recv_from(&mut buffer).expect("capture beacon");
+        let captured = String::from_utf8_lossy(&buffer[..len]).to_string();
+        eprintln!(
+            "captured from {}:{} -> {}",
+            from.ip(),
+            from.port(),
+            captured
+        );
+        assert_eq!(from.ip(), target.source_ip);
+        assert!(captured.ends_with(&target.source_ip.to_string()));
+    }
 }

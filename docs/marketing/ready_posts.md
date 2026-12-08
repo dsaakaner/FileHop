@@ -127,7 +127,7 @@ The stack is Tauri v2, Rust, axum, and SvelteKit. The HTTP server listens on TCP
 
 The security model is deliberately boring and honest. FileHop is designed for a trusted local network. Traffic is HTTP without TLS. The access code prevents accidental connections; it is not encryption. Discovery is unauthenticated, so the app should not be exposed to the public internet. Clipboard sync is opt-in.
 
-Limitations: Windows only for now, no separate mobile app, and some networks block UDP broadcast. In that case you can enter the IP address manually.
+Limitations: Windows only for now, no separate mobile app, and some networks block UDP broadcast. FileHop creates inbound firewall rules for TCP 7431 and UDP 7433 on first launch when it has administrator rights; without them the app shows manual commands. The Windows Public profile is not disqualifying, but guest, campus and corporate Wi-Fi often use client isolation. In that case a wired network helps, and the manual IP field can fix the published address.
 
 Release: https://github.com/dsaakaner/FileHop/releases/latest
 Source: https://github.com/dsaakaner/FileHop
@@ -177,7 +177,7 @@ Other features: multi-file upload with per-file status, cancellation, clipboard 
 
 Security model: trusted local network only. HTTP without TLS. The access code reduces accidental connections but is not encryption. Discovery over UDP 7433 is unauthenticated. Clipboard sync is opt-in. I would not expose it to the internet.
 
-Limitations: Windows 10/11 only, no mobile app, UDP broadcast may be blocked, and older clients get an explicit 426 Upgrade Required response.
+Limitations: Windows 10/11 only, no mobile app, UDP broadcast may be blocked, and older clients get an explicit 426 Upgrade Required response. Firewall rules for TCP 7431 and UDP 7433 are created on first launch when the app has administrator rights. The Public profile is not disqualifying, but client isolation on guest or corporate Wi-Fi may require a wired network or manual IP.
 
 The app is MIT licensed.
 
@@ -223,7 +223,7 @@ To be clear, FileHop is not a self-hosted service and not a Syncthing replacemen
 
 Security model: trusted LAN only. HTTP without TLS. The access code is not encryption. Discovery is unauthenticated. Do not expose it to the internet. Clipboard sync is text-only and off by default.
 
-Limitations: Windows only, no mobile app, UDP broadcast can be blocked by some networks, and older clients get 426.
+Limitations: Windows only, no mobile app, UDP broadcast can be blocked by some networks, and older clients get 426. Firewall rules for TCP 7431 and UDP 7433 are created on first launch when the app has administrator rights. The Public profile is not disqualifying, but client isolation on guest and corporate Wi-Fi can prevent discovery; manual IP or a wired network is the fallback.
 
 - Release: https://github.com/dsaakaner/FileHop/releases/latest
 - Source: https://github.com/dsaakaner/FileHop
@@ -267,7 +267,7 @@ External links, including the support page, open in the default browser only whe
 
 The honest caveat: FileHop uses HTTP without TLS. It is designed for a trusted local network. The access code prevents accidental connections, but it is not encryption or full authentication. Discovery is unauthenticated, so the app should not be exposed to the public internet or used on an untrusted network.
 
-Limitations: Windows 10/11 only, no mobile app, UDP broadcast may be blocked, and older clients get 426 Upgrade Required.
+Limitations: Windows 10/11 only, no mobile app, UDP broadcast may be blocked, and older clients get 426 Upgrade Required. Firewall rules for TCP 7431 and UDP 7433 are created on first launch when the app has administrator rights. The Public profile is not disqualifying, but guest and corporate Wi-Fi often use client isolation.
 
 - Release: https://github.com/dsaakaner/FileHop/releases/latest
 - Source: https://github.com/dsaakaner/FileHop
@@ -347,11 +347,11 @@ The app also supports sending files from the PC to the phone through a queue. Ea
 
 Other features: multi-file upload with per-file status, cancellation, clipboard sync for text (off by default), and a close dialog for unsaved incoming files.
 
-Firewall notes: allow incoming TCP 7431 and UDP 7433 on a private network. If device discovery does not work, check that UDP broadcast is not blocked and enter the IP address manually in settings.
+Firewall notes: FileHop creates inbound rules for TCP 7431 and UDP 7433 on first launch, scoped to its executable and enabled for both Private and Public profiles. Creating rules needs administrator rights; without them the app shows the rule state and manual commands. The Public profile is not disqualifying by itself. Guest, campus and corporate Wi-Fi often use client isolation, so devices cannot see each other; a wired network or another access point helps. The manual IP field fixes the address published in the QR code and beacon when a VPN adapter is chosen automatically, but it does not bypass client isolation.
 
 The security model is honest: HTTP without TLS, trusted local network only. The access code is not encryption. Discovery is unauthenticated. Do not expose the app to the internet.
 
-Limitations: Windows only, no mobile app, some networks block UDP broadcast, and older clients get 426 Upgrade Required.
+Limitations: Windows only, no mobile app, some networks block UDP broadcast, guest and corporate Wi-Fi may use client isolation, and older clients get 426 Upgrade Required.
 
 - Release: https://github.com/dsaakaner/FileHop/releases/latest
 - Source: https://github.com/dsaakaner/FileHop
@@ -508,7 +508,7 @@ FileHop — приложение для Windows 10/11, которое перед
 
 ## Архитектура
 
-FileHop запускает HTTP-сервер на TCP-порту 7431. Для обнаружения устройств используется UDP-порт 7433 и broadcast-запросы. Если сеть блокирует broadcast, IP-адрес можно ввести вручную в настройках.
+FileHop запускает HTTP-сервер на TCP-порту 7431. Для обнаружения устройств используется UDP-порт 7433: beacon уходит с каждого подходящего LAN-интерфейса на направленный broadcast подсети, а VPN и виртуальные адаптеры исключаются из выбора. При первом запуске приложение создаёт правила брандмауэра для TCP 7431 и UDP 7433, если есть права администратора; без них показывает состояние и команды для ручного добавления. Профиль «Общедоступная» не блокирует FileHop сам по себе, но в гостевых и корпоративных сетях возможна изоляция клиентов. Если автоматический выбор IP ошибается из-за VPN, IP-адрес для QR и beacon можно задать вручную в настройках; изоляцию клиентов ручной IP не обходит.
 
 Мобильная страница отдаётся тем же сервером. Пользователь сканирует QR-код, открывает ссылку в браузере и выбирает файлы. Отдельное приложение на телефон не нужно. Ссылка содержит адрес и код доступа.
 
@@ -576,7 +576,7 @@ FileHop рассчитан на доверенную локальную сеть
 
 - Windows 10/11, без macOS и Linux;
 - отдельного мобильного приложения нет, только браузер;
-- UDP broadcast может блокироваться, тогда нужен ручной IP;
+- UDP broadcast может блокироваться, а в гостевых и корпоративных Wi-Fi возможна изоляция клиентов: тогда нужен ручной IP или проводная сеть. Правила брандмауэра для TCP 7431 и UDP 7433 создаются при первом запуске, если есть права администратора; профиль «Общедоступная» сам по себе не блокирует FileHop;
 - старые клиенты, не поддерживающие актуальный протокол, получают явный ответ 426 Upgrade Required;
 - облака, аккаунта и телеметрии нет.
 

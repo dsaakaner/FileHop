@@ -94,6 +94,8 @@
     let settingsError = '';
     let appVersion = '';
     let supportStatus = '';
+    let serverStatus: ServerStatus | null = null;
+    let firewallCheckStatus = '';
     const supportLinks = [
         { key: 'boosty', label: 'Boosty', url: 'https://boosty.to/xdavid/donate' }
     ];
@@ -170,6 +172,7 @@
         let serverOk = false;
         try {
             const status = await invoke<ServerStatus>('get_server_status');
+            serverStatus = status;
             if (status.http_ok) {
                 serverOk = true;
                 qrError = '';
@@ -177,7 +180,9 @@
                 serverOk = false;
                 qrError = status.http_error || 'Сервер недоступен (порт 7431)';
             }
-        } catch { /* status not available yet */ }
+        } catch {
+            serverStatus = null;
+        }
 
         if (serverOk) {
             try {
@@ -443,6 +448,51 @@
         } catch (e) {
             supportStatus = typeof e === 'string' ? e : String(e);
             showToast('Не удалось открыть ссылку', 'error');
+        }
+    }
+
+    function firewallStateLabel(status: ServerStatus | null): string {
+        if (!status) return 'состояние неизвестно';
+        switch (status.firewall_state) {
+            case 'ok': return 'правила TCP 7431 и UDP 7433 найдены';
+            case 'missing': return 'правила не найдены';
+            case 'partial': return 'найдено только одно из двух правил';
+            case 'needs_admin': return 'не удалось создать правила без прав администратора';
+            default: return 'состояние неизвестно';
+        }
+    }
+
+    function discoveryProblem(status: ServerStatus | null): string {
+        if (!status) return '';
+        const parts: string[] = [];
+        if (!status.discovery_receiver_ok && status.discovery_receiver_error) {
+            parts.push(`Приём UDP 7433: ${status.discovery_receiver_error}`);
+        }
+        if (status.discovery_sender_error) {
+            parts.push(`Отправка beacon: ${status.discovery_sender_error}`);
+        }
+        return parts.join(' ');
+    }
+
+    async function refreshFirewallStatus() {
+        firewallCheckStatus = 'Проверка правил...';
+        try {
+            const status = await invoke<ServerStatus>('refresh_firewall_status');
+            serverStatus = status;
+            firewallCheckStatus = '';
+            showToast(status.firewall_ok ? 'Правила брандмауэра найдены' : 'Правила брандмауэра не готовы', status.firewall_ok ? 'success' : 'error');
+        } catch (e) {
+            firewallCheckStatus = typeof e === 'string' ? e : String(e);
+        }
+    }
+
+    async function copyFirewallCommands() {
+        const command = serverStatus?.firewall_manual_command;
+        if (!command) return;
+        if (await writeClipboardText(command)) {
+            showToast('Команды скопированы', 'success');
+        } else {
+            showToast('Не удалось скопировать команды', 'error');
         }
     }
 
@@ -915,9 +965,48 @@
                 {#if devices.length === 0}
                     <div class="empty-state" in:fade={{ duration: 300 }}>
                         <div class="empty-icon"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg></div>
-                        <p class="empty-title">Поиск устройств...</p>
-                        <p class="empty-subtitle">Убедитесь, что FileHop запущен на целевом компьютере</p>
-                        <details class="troubleshoot"><summary>Не видите нужное устройство?</summary><ul><li>Убедитесь, что FileHop запущен на целевом компьютере.</li><li>Проверьте, что сеть в Windows настроена как <strong>Частная</strong> (Параметры → Сеть и Интернет → Свойства).</li><li>Разрешите FileHop в Брандмауэре Защитника Windows.</li></ul></details>
+                        <p class="empty-title">Устройства пока не найдены</p>
+                        <p class="empty-subtitle">FileHop ищет другие компьютеры в локальной сети. Проверьте пункты ниже.</p>
+
+                        {#if serverStatus && !serverStatus.firewall_ok}
+                            <div class="network-notice">
+                                <strong>Брандмауэр:</strong> {firewallStateLabel(serverStatus)}.
+                                {#if serverStatus.firewall_message}<p>{serverStatus.firewall_message}</p>{/if}
+                                {#if serverStatus.firewall_manual_command}
+                                    <pre class="manual-command">{serverStatus.firewall_manual_command}</pre>
+                                    <div class="row-actions">
+                                        <button class="btn-secondary small-btn" on:click={copyFirewallCommands}>Копировать команды</button>
+                                        <button class="btn-secondary small-btn" on:click={refreshFirewallStatus}>Проверить правила</button>
+                                    </div>
+                                {:else}
+                                    <div class="row-actions"><button class="btn-secondary small-btn" on:click={refreshFirewallStatus}>Проверить правила</button></div>
+                                {/if}
+                            </div>
+                        {/if}
+
+                        {#if discoveryProblem(serverStatus)}
+                            <div class="network-notice">
+                                <strong>Discovery:</strong>
+                                <p>{discoveryProblem(serverStatus)}</p>
+                            </div>
+                        {/if}
+
+                        <ol class="troubleshoot-list">
+                            <li>Разрешите FileHop входящие <strong>TCP 7431</strong> и <strong>UDP 7433</strong> для профилей «Частная» и «Общедоступная». Приложение пытается создать правила при запуске, но без прав администратора их нужно добавить вручную.</li>
+                            <li>Профиль сети «Общедоступная» сам по себе не блокирует FileHop. Переключать сеть на «Частную» не обязательно.</li>
+                            <li>В гостевых, учебных и корпоративных Wi-Fi часто включена изоляция клиентов: устройства не видят друг друга. Используйте другую сеть, проводное подключение или точку доступа без изоляции.</li>
+                            <li>Если автоматический выбор IP ошибается из-за VPN, укажите свой IP вручную в «Настройках». В изолированной сети ручной IP не поможет установить связь.</li>
+                        </ol>
+
+                        <details class="troubleshoot">
+                            <summary>Какие интерфейсы использует FileHop?</summary>
+                            {#if serverStatus?.discovery_interfaces?.length}
+                                <ul>{#each serverStatus.discovery_interfaces as iface}<li>{iface}</li>{/each}</ul>
+                            {:else}
+                                <p>Подходящий LAN-интерфейс не найден.</p>
+                            {/if}
+                            <p>Текущий IP для QR и discovery: {serverStatus?.active_ip || localIp || 'не определён'}.</p>
+                        </details>
                     </div>
                 {:else}
                     <ul class="device-list">{#each devices as device (device.ip)}<li class="device-item" in:fly={{ y: 10, duration: 200 }}><div class="device-info"><div class="device-header"><span class="device-name">{device.name}</span><div class="status-dot" title="Устройство доступно"></div></div><span class="device-ip">{device.ip}</span></div><button class="btn-primary" on:click={() => sendFileToDevice(device.ip)} disabled={transferProgress.visible}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2L15 22 11 13 2 9z"/></svg>Отправить файл</button></li>{/each}</ul>
@@ -1097,10 +1186,29 @@
             <div class="panel" in:fade={{ duration: 200 }}>
                 <h2>Настройки</h2>
                 <div class="form-group"><label for="themeSelect">Тема интерфейса</label><select id="themeSelect" bind:value={theme} class="input-field"><option value="system">Системная</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select></div>
-                <div class="form-group"><label for="manualIp">Ручной IP-адрес</label><input id="manualIp" type="text" bind:value={manualIp} placeholder="192.168.1.100" class="input-field" /><span class="hint">Используйте, если устройство не находится автоматически (VPN/WSL)</span></div>
+                <div class="form-group"><label for="manualIp">Ручной IP-адрес</label><input id="manualIp" type="text" bind:value={manualIp} placeholder="192.168.1.100" class="input-field" /><span class="hint">Используется для QR-адреса и привязки discovery-beacon. Оставьте пустым для автоматического выбора LAN-интерфейса. Не помогает обойти изоляцию клиентов.</span></div>
                 <p class="auto-save-hint">Настройки сохраняются автоматически</p>
 
                 <p class="panel-hint">Буфер обмена управляется на отдельной вкладке. <button class="btn-secondary small-btn" on:click={() => { activeTab = 'clipboard'; refreshClipboardHistory(); }}>Открыть буфер</button></p>
+
+                <div class="settings-section">
+                    <h3>Сеть и брандмауэр</h3>
+                    <p class="panel-hint">Текущий IP для QR и discovery: <strong>{serverStatus?.active_ip || localIp || 'не определён'}</strong>.</p>
+                    {#if serverStatus?.discovery_interfaces?.length}
+                        <p class="panel-hint">Discovery отправляется через интерфейсы:</p>
+                        <ul class="interface-list">{#each serverStatus.discovery_interfaces as iface}<li>{iface}</li>{/each}</ul>
+                    {:else}
+                        <p class="panel-hint">Подходящий LAN-интерфейс не найден. Проверьте сетевой адаптер.</p>
+                    {/if}
+                    <p class="panel-hint">Правила брандмауэра: {firewallStateLabel(serverStatus)}.</p>
+                    {#if serverStatus?.firewall_message}<p class="panel-hint">{serverStatus.firewall_message}</p>{/if}
+                    {#if serverStatus?.firewall_manual_command}
+                        <pre class="manual-command">{serverStatus.firewall_manual_command}</pre>
+                        <div class="row-actions"><button class="btn-secondary small-btn" on:click={copyFirewallCommands}>Копировать команды</button></div>
+                    {/if}
+                    <div class="row-actions"><button class="btn-secondary small-btn" on:click={refreshFirewallStatus}>Проверить правила</button></div>
+                    {#if firewallCheckStatus}<p class="settings-error">{firewallCheckStatus}</p>{/if}
+                </div>
 
                 <div class="settings-section">
                     <h3>Поддержать проект</h3>
@@ -1293,7 +1401,17 @@
     .troubleshoot summary { cursor: pointer; font-weight: 600; color: var(--text-main); }
     .troubleshoot ul { margin: 0.75rem 0 0 1.5rem; padding: 0; font-size: 0.875rem; color: var(--text-muted); }
     .troubleshoot li { margin-bottom: 0.5rem; color: var(--text-muted); }
-    .troubleshoot strong { color: var(--text-main); }
+    .troubleshoot p { margin: 0.75rem 0 0 0; font-size: 0.875rem; color: var(--text-muted); }
+    .network-notice { margin: 0 0 1rem 0; padding: 0.85rem 1rem; text-align: left; background: var(--bg-app); border: 1px solid var(--border-color); border-left: 3px solid var(--primary); border-radius: 8px; color: var(--text-main); font-size: 0.875rem; line-height: 1.5; }
+    .network-notice p { margin: 0.4rem 0 0 0; color: var(--text-muted); overflow-wrap: anywhere; }
+    .network-notice strong { color: var(--text-main); }
+    .troubleshoot-list { margin: 0 0 1rem 0; padding-left: 1.25rem; text-align: left; color: var(--text-muted); font-size: 0.875rem; line-height: 1.5; }
+    .troubleshoot-list li { margin-bottom: 0.6rem; }
+    .troubleshoot-list strong { color: var(--text-main); }
+    .manual-command { margin: 0.6rem 0 0 0; padding: 0.6rem; max-height: 12rem; overflow: auto; white-space: pre-wrap; word-break: break-all; font-family: var(--font-mono); font-size: 0.75rem; text-align: left; color: var(--text-main); background: var(--bg-app); border: 1px solid var(--border-color); border-radius: 6px; }
+    .row-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
+    .interface-list { margin: 0 0 0.5rem 0; padding-left: 1.25rem; color: var(--text-muted); font-size: 0.85rem; }
+    .interface-list li { margin-bottom: 0.25rem; }
     .send-mode { width: 100%; max-width: 520px; transition: all 0.2s; border: 2px dashed var(--border-color); border-radius: 16px; padding: 2rem; display: flex; flex-direction: column; align-items: center; }
     .send-mode.drag-over { border-color: var(--primary); background: rgba(99, 102, 241, 0.05); transform: scale(1.02); }
     .send-placeholder { display: flex; flex-direction: column; align-items: center; gap: 1rem; margin-bottom: 1.5rem; }

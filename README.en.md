@@ -35,7 +35,11 @@ FileHop is a desktop app for transferring files between a phone and a computer, 
 | HTTP | TCP 7431 | Mobile page, upload/download, status, clipboard |
 | Discovery | UDP 7433 | Beacon-based device discovery on the local network |
 
-Firewall tips: allow inbound TCP 7431 and UDP 7433 for FileHop on a trusted private network. If discovery does not work, check that UDP 7433 is not blocked and use the manual IP field in Settings.
+Firewall: on first launch FileHop creates the inbound rules `FileHop TCP 7431` and `FileHop UDP 7433`. They are scoped to the executable, allow only those two ports, and are enabled for both the Private and Public profiles. Later launches update the existing rules instead of creating duplicates. Creating rules requires administrator rights; without them the app does not crash and shows the rule state plus ready-to-paste commands.
+
+Discovery sends a beacon from every suitable LAN interface to that subnet's directed broadcast address (for example `192.168.0.255`); `255.255.255.255` is only a fallback. VPN and virtual adapters (Radmin, WARP, Tailscale, Hyper-V, VirtualBox, WSL and similar) are excluded even when their metric is lower. `192.168/16`, `10/8` and `172.16/12` are treated as LAN ranges; APIPA `169.254/16` and loopback are rejected.
+
+The Windows Public network profile does not block FileHop by itself: firewall rules and client isolation are what matter. Guest, campus and corporate Wi-Fi networks often enable client isolation, so devices cannot see each other. In that case use a wired network or a different access point. The manual IP field sets the address published in the QR code and beacon when automatic selection picks a VPN adapter, but it does not bypass client isolation.
 
 ## Transfer behavior and limits
 

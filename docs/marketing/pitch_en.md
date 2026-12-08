@@ -44,7 +44,7 @@ Computer-to-computer transfers use a separate protocol with explicit consent. La
 
 FileHop is designed for a trusted local network. Traffic uses HTTP without TLS. The access code protects against accidental connections; it does not replace encryption or full authentication. QR codes and links contain the address and access code, so they should not be shared in an untrusted environment.
 
-Discovery relies on UDP broadcast and may be blocked by some networks. In that case, the IP address can be entered manually. The desktop app currently runs on Windows 10/11, and the mobile side works in a browser. Clipboard synchronization is off by default; before enabling it, the app warns that text is sent over the local network without encryption.
+Discovery relies on UDP broadcast and may be blocked by some networks. FileHop creates inbound firewall rules for TCP 7431 and UDP 7433 on first launch when it has administrator rights; without them the app shows the rule state and manual commands. The Windows Public profile is not disqualifying, but guest, campus and corporate Wi-Fi often use client isolation. If automatic discovery fails, the IP address can be entered manually, though it does not bypass isolation. The desktop app currently runs on Windows 10/11, and the mobile side works in a browser. Clipboard synchronization is off by default; before enabling it, the app warns that text is sent over the local network without encryption.
 
 There is no telemetry. FileHop does not send data to external servers and does not require a cloud account.
 

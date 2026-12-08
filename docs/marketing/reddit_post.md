@@ -118,7 +118,7 @@ There is also an opt-in clipboard tab for text. It is off by default, keeps hist
 
 The app is built with Tauri v2, axum, and SvelteKit. It does not require an account or a cloud service. License: MIT.
 
-Caveats: Windows only, HTTP without TLS, trusted LAN only, no telemetry. Discovery may not work in networks that block UDP broadcast; manual IP entry is available.
+Caveats: Windows only, HTTP without TLS, trusted LAN only, no telemetry. Discovery may not work in networks that block UDP broadcast; manual IP entry is available. FileHop creates inbound firewall rules for TCP 7431 and UDP 7433 on first launch when it has administrator rights. The Windows Public profile is not disqualifying, but guest, campus and corporate Wi-Fi often use client isolation, and manual IP does not bypass it.
 
 Links:
 

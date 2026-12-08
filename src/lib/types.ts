@@ -35,6 +35,12 @@ export interface ServerStatus {
   discovery_sender_error: string | null;
   discovery_receiver_ok: boolean;
   discovery_receiver_error: string | null;
+  active_ip: string;
+  discovery_interfaces: string[];
+  firewall_ok: boolean;
+  firewall_state: 'ok' | 'missing' | 'partial' | 'needs_admin' | 'unknown' | string;
+  firewall_message: string | null;
+  firewall_manual_command: string | null;
 }
 
 export interface StatusResponse {

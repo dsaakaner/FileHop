@@ -18,7 +18,7 @@ The app is built with Tauri v2, axum, and SvelteKit. The HTTP server listens on 
 
 Security model: FileHop is designed for a trusted local network. Traffic uses HTTP without TLS. The access code prevents accidental connections; it is not encryption or full authentication. Discovery is unauthenticated, so the app is not meant to be exposed to the public internet. Clipboard sync also sends text over plain HTTP and must be enabled explicitly.
 
-Current limitations: Windows 10/11 only, no separate mobile app, and UDP broadcast may be blocked by some networks. In that case, the IP address can be entered manually. Older clients that do not support the current PC-to-PC protocol receive an explicit 426 Upgrade Required response.
+Current limitations: Windows 10/11 only, no separate mobile app, and UDP broadcast may be blocked by some networks. FileHop creates inbound firewall rules for TCP 7431 and UDP 7433 on first launch when it has administrator rights; without them the app shows the rule state and manual commands. The Windows Public profile is not disqualifying by itself, but guest, campus and corporate Wi-Fi often enable client isolation. In that case a wired network helps, and the IP address can be entered manually, though manual IP does not bypass isolation. Older clients that do not support the current PC-to-PC protocol receive an explicit 426 Upgrade Required response.
 
 The project is MIT-licensed. I would appreciate feedback on the UX, the security model, and the parts that are still rough.
 

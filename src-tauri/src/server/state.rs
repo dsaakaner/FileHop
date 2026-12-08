@@ -2,9 +2,10 @@ use crate::server::models::{
     AppSettings, ClipboardItem, DeviceInfo, DownloadTokenStatus, FileReceivedPayload,
     PendingDownload,
 };
+use crate::server::network;
 use rand::Rng;
 use std::collections::{HashMap, VecDeque};
-use std::net::IpAddr;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
@@ -62,80 +63,14 @@ pub struct IncomingQueueItem {
     pub created_at: u64,
 }
 
-fn is_virtual_interface(name: &str) -> bool {
-    let n = name.to_lowercase();
-    [
-        "virtual",
-        "vethernet",
-        "vmware",
-        "virtualbox",
-        "vbox",
-        "docker",
-        "br-",
-        "veth",
-        "wg",
-        "tailscale",
-        "tun",
-        "tap",
-        "wsl",
-        "hyper-v",
-        "loopback",
-        "utun",
-        "zt",
-    ]
-    .iter()
-    .any(|m| n.contains(m))
-}
-
 pub fn list_local_ipv4s() -> Vec<String> {
-    let mut ips = Vec::new();
-    if let Ok(interfaces) = local_ip_address::list_afinet_netifas() {
-        for (name, ip) in interfaces {
-            if is_virtual_interface(&name) {
-                continue;
-            }
-            if let IpAddr::V4(v4) = ip {
-                if v4.is_loopback() || v4.is_link_local() {
-                    continue;
-                }
-                let s = v4.to_string();
-                if !ips.contains(&s) {
-                    ips.push(s);
-                }
-            }
-        }
-    }
-    ips
+    network::list_all_local_ipv4s()
 }
 
 pub fn find_local_ip() -> String {
-    match local_ip_address::list_afinet_netifas() {
-        Ok(interfaces) => {
-            let mut fallback_ip = String::new();
-            for (name, ip) in interfaces {
-                if is_virtual_interface(&name) {
-                    continue;
-                }
-                let ip_str = ip.to_string();
-                if ip_str.starts_with("127.") || ip_str.contains(':') {
-                    continue;
-                }
-
-                if ip_str.starts_with("192.168.") || ip_str.starts_with("10.") {
-                    println!("[Network] Active IP: {} ({})", ip_str, name);
-                    return ip_str;
-                }
-                if fallback_ip.is_empty() {
-                    fallback_ip = ip_str;
-                }
-            }
-            if !fallback_ip.is_empty() {
-                return fallback_ip;
-            }
-            "127.0.0.1".to_string()
-        }
-        Err(_) => "127.0.0.1".to_string(),
-    }
+    network::find_active_ip(&network::list_lan_interfaces(), None)
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string())
 }
 
 #[derive(Debug)]
@@ -182,6 +117,12 @@ pub struct ServerStatus {
     pub discovery_sender_error: Option<String>,
     pub discovery_receiver_ok: bool,
     pub discovery_receiver_error: Option<String>,
+    pub active_ip: String,
+    pub discovery_interfaces: Vec<String>,
+    pub firewall_ok: bool,
+    pub firewall_state: String,
+    pub firewall_message: Option<String>,
+    pub firewall_manual_command: Option<String>,
 }
 
 impl AppState {
@@ -366,12 +307,13 @@ impl AppState {
     }
 
     pub async fn get_active_ip(&self) -> String {
-        let settings = self.settings.read().await;
-        if !settings.manual_ip.is_empty() {
-            settings.manual_ip.clone()
-        } else {
-            find_local_ip()
-        }
+        let manual_ip = {
+            let settings = self.settings.read().await;
+            settings.manual_ip.parse::<Ipv4Addr>().ok()
+        };
+        network::find_active_ip(&network::list_lan_interfaces(), manual_ip)
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|| "127.0.0.1".to_string())
     }
 
     pub async fn add_pending_download(
